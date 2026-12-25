@@ -52,6 +52,17 @@ def build_ps1(exe_path, install_dir, data_path, pid, purge_data=False, silent=Fa
         "    Start-Sleep -Milliseconds 500",
         "}",
         "",
+        "# 2b) 没删掉就别继续删登记/冒充成功",
+        "if (Test-Path -LiteralPath $exe) {",
+        "    $err = '卸载未完成：程序文件仍被占用或没有删除权限（' + $exe + '）。请先关闭正在运行的多AI辩论再重试。'",
+        "    Add-Content -LiteralPath (Join-Path $env:TEMP 'MultiAIDebate-uninstall-failed.txt') -Value $err -Encoding UTF8",
+        "    if (-not $silent) {",
+        "        Add-Type -AssemblyName System.Windows.Forms",
+        "        [System.Windows.Forms.MessageBox]::Show($err, '多AI辩论 卸载失败', 'OK', 'Error') | Out-Null",
+        "    }",
+        "    exit 1",
+        "}",
+        "",
         "# 3) 删桌面与开始菜单的快捷方式",
         "$desktop = [Environment]::GetFolderPath('Desktop')",
         "$programs = [Environment]::GetFolderPath('Programs')",
@@ -202,7 +213,9 @@ def run_cli(argv=None, confirm=None, write=None):
         if choice == "cancel":
             out("已取消卸载，未做任何改动。")
             return 0
-        purge = purge or choice == "purge"
+        # 三选确认框里已经明确承诺“否＝只卸程序、保留数据”；
+        # 交互模式下必须以用户这次的选择为准，不能被命令行里的 --purge-data 覆盖。
+        purge = (choice == "purge")
 
     ok, msg = schedule(purge_data=purge, silent=silent)
     if not ok:

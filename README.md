@@ -164,11 +164,11 @@ python app/server.py --host 0.0.0.0 --port 8000 --token 你的口令
 
 **版本从哪来**：`app/version.py` 里的 `VERSION`（唯一来源，界面、安装器、卸载登记、打包脚本都读它）与 `UPDATE_REPO`（默认 `jiao13141314-maker/multi-ai-debate`）。更新检查读 GitHub 的 `releases/latest`，升级包取 Release 附件 `MultiAIDebate.exe`。
 
-**界面上怎么用**：顶栏右上角有版本号按钮（如 `v1.4.3`），点开是「关于与更新」：
+**界面上怎么用**：顶栏右上角有版本号按钮（如 `v1.4.4`），点开是「关于与更新」：
 
 - 启动后静默查一次（服务端缓存 5 分钟），有新版本时版本号右上角亮红点，并弹一条不会打断操作的提示；
 - 弹窗里可点「检查更新」（`?force=1` 绕过缓存），会列出新版本号、发布时间、更新说明与附件；
-- **安装版（打包后的 exe）**：点「下载并升级」→ 后台下载 + sha256 校验 → 让**下载好的新版 exe 自己**接替（拉起 `新版exe --finish-update <目标> <旧pid>`）：等旧进程退出 → 复制到同目录 `.new` 并校验哈希 → 留一份 `.bak` 备份后换上去 → 启动新版 → 清掉备份与临时文件。全程不经过 PowerShell/cmd（旧做法容易被安全软件静默拦截，表现就是「提示重启但没重启、还是旧版」），每一步都写进 `%APPDATA%\MultiAIDebate\update.log`；只有在新版进程拉不起来时才回退到改进后的 PowerShell 脚本。失败会弹系统提示框写明「手动把哪个文件复制到哪」，并保留新版文件不删；
+- **安装版（打包后的 exe）**：点「下载并升级」→ 后台下载 + sha256 校验 → 让**下载好的新版 exe 自己**接替（拉起 `新版exe --finish-update <目标> <旧pid>`）：等旧进程退出 → 复制到同目录 `.new` 并校验哈希 → 留一份 `.bak` 备份后换上去 → 启动新版并观察 5 秒（仍在运行或正常退出算成功）→ 确认成功才清掉备份。若新版启动即异常退出或打不开，会自动用 `.bak` 回滚旧版并提示。下载时的 sha256/大小校验失败会当作该源失败，继续试下一个源（镜像→其它镜像→官方直连）。全程不经过 PowerShell/cmd（旧做法容易被安全软件静默拦截，表现就是「提示重启但没重启、还是旧版」），每一步都写进 `%APPDATA%\MultiAIDebate\update.log`；只有在新版进程拉不起来时才回退到改进后的 PowerShell 脚本。失败会弹系统提示框写明「手动把哪个文件复制到哪」，并保留新版文件不删；
 - **网页版/源码运行**：不能替换正在运行的程序，按钮变成「下载新版」，直接打开 Release 附件或发布页；
 - **升级日志**：更新区多一个「升级日志」按钮，点开显示最近一次升级的每一步（准备 → 覆盖 → 启动 / 失败原因），出问题直接把这段发出来就能定位；接口 `GET /api/update/log`。
 - **更新源可自选、可加多个自己的源**（像 API 地址那样）：输入框右侧「选更新源 ▾」弹出可搜索面板，列出「内置源（官方默认仓库）」与「我的源（自己加的）」；面板上方搜索框里粘贴 `owner/repo` 或 GitHub 链接会直接出现「＋ 添加并使用」，点一下加入「我的源」并切换过去；每个自定义源右侧有 × 可移除（移除的正好是当前选中源时自动回落到官方源）；末项「手动填写…」仍可直接手填 + 点「保存」。设置存在 `settings.update_sources`（最多 10 个）与 `settings.update_repo`（当前选中）。
@@ -183,10 +183,10 @@ python app/server.py --host 0.0.0.0 --port 8000 --token 你的口令
 
 - 安装时由 `build/windows/register_app.ps1` 写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\MultiAIDebate`，带 `DisplayName` / `DisplayVersion` / `Publisher` / `DisplayIcon` / `InstallLocation` / `UninstallString` / `QuietUninstallString` / `EstimatedSize` / `InstallDate` / `NoModify` / `NoRepair` / `URLInfoAbout` —— 这正是「程序和功能」与 360 软件管家「软件卸载」列表读取的位置，免管理员权限（写当前用户）。
 - 卸载动作：`MultiAIDebate.exe --uninstall`（`QuietUninstallString` 是 `--uninstall --silent`）。交互模式弹系统对话框问「是＝连数据一起删 / 否＝只卸程序保留数据 / 取消＝不卸」。
-- 因为 Windows 不让程序删掉正在运行的自己，主程序收到请求后写一个临时 PowerShell 脚本并立刻退出，由脚本等进程退出后收尾：删 exe（带重试）、删桌面与开始菜单快捷方式、删两个注册表键（Uninstall 项与 `HKCU\Software\MultiAIDebate`）、清理升级临时包；**安装目录只在为空时才删**（默认装在 `build\windows`，里面还有源码时绝不能递归删）；用户数据默认保留，只有 `--purge-data` 才删。
+- 因为 Windows 不让程序删掉正在运行的自己，主程序收到请求后写一个临时 PowerShell 脚本并立刻退出，由脚本等进程退出后收尾：删 exe（带重试）、删桌面与开始菜单快捷方式、删两个注册表键（Uninstall 项与 `HKCU\Software\MultiAIDebate`）、清理升级临时包；**安装目录只在为空时才删**（默认装在 `build\windows`，里面还有源码时绝不能递归删）；用户数据默认保留，只有 `--purge-data` 才删。交互确认框里选「否＝保留数据」时以这次选择为准（即使命令行带了 `--purge-data`）；`--purge-data` 只在 `--silent` 静默模式下按参数生效。exe 删不掉时脚本会报错退出并保留卸载登记，不再提示“已卸载”。
 - 更新检测读的是 GitHub 的公开接口，**仓库必须是 public**；仓库还是私有时匿名访问会 404，界面会提示「还没有发布版本，或仓库不存在/不公开」。在仓库 Settings → General → Danger Zone → Change visibility 改成 Public 即可（或把「更新源」改成自己的 public 仓库）。
 - 360 软件管家如果没立刻显示，点一下它的「刷新/重新扫描」；它是按注册表扫描本机已装软件的，装完才登记的那一条要等下次扫描。
-- 命令行也可用：`MultiAIDebate.exe --version` 看版本，`--uninstall --silent` 静默卸载，`--uninstall --purge-data` 连数据一起清。
+- 命令行也可用：`MultiAIDebate.exe --version` 看版本，`--uninstall --silent` 静默卸载，`--uninstall --silent --purge-data` 连数据一起清（交互模式以确认框选择为准）。
 
 ## 测试
 
@@ -212,7 +212,7 @@ python tests/fix_test.py
 # 7) 用量与余额界面 + ?token= 链接 + 单卡重新检测保存（16 项，Playwright）
 python tests/usage_ui_test.py
 
-# 8) 外观/头像/提示词通道验收（64 项：主题·字号·字体·文字色·壁纸/头像上传清除/两通道提示词/等待条·跳过·停止回滚）
+# 8) 外观/头像/提示词通道验收（65 项：主题·字号·字体·文字色·壁纸/头像上传清除/两通道提示词/等待条·跳过·停止回滚）
 python tests/look_test.py
 
 # 9) 性能与流畅度回归（19 项：增量状态合并/越界回落/no-store/gzip/增量轮询/空闲放慢/后台暂停/无重复渲染）
@@ -221,7 +221,7 @@ TEST_BASE=http://127.0.0.1:8000 MOCK_BASE=http://127.0.0.1:18081/v1 python tests
 # 10) 安装向导（56 项：核心逻辑自检/静默与交互安装/三页 GUI 实跑/快捷键/取消/错误分支/布局不越界/回调不泄漏）
 python tests/installer_test.py
 
-# 11) 版本检测/升级/卸载（98 项，自带假 GitHub 与程序实例，不用先起别的服务）
+# 11) 版本检测/升级/卸载（105 项，自带假 GitHub 与程序实例，不用先起别的服务）
 #     含 semver 比较、缓存、下载 sha256 校验、404/限流/无附件降级、更新源校验、界面弹窗（明暗两套）
 python tests/update_test.py
 
@@ -231,7 +231,7 @@ TEST_BASE=http://127.0.0.1:8000 MOCK_BASE=http://127.0.0.1:18081/v1 python tests
 # 13) 更新源多选 / 自动选最快 / 测速（53 项，自带假 GitHub 与程序实例；含 slow 慢源验证真的挑最快的、坏源回退、全部失败合并报错、下载也走最快源、界面选源/添加/删除/测速/开关自动）
 python tests/update_sources_test.py
 
-# 14) 镜像加速（31 项，自带假 GitHub；含内置镜像清单、仓库×镜像组合测速、直连挂了自动切镜像、
+# 14) 镜像加速（32 项，自带假 GitHub；含内置镜像清单、仓库×镜像组合测速、直连挂了自动切镜像、
 #     镜像下载与失败换源、sha256 校验拒收、update_mirror 开关）
 python tests/mirror_test.py
 
@@ -239,16 +239,24 @@ python tests/mirror_test.py
 #     不误伤其他服务商、静默读取模型、401 三种报错文案、非流式与流式端到端）
 python tests/workbuddy_ck_test.py
 
-# 16) 自替换升级（32 项；含新版自替换覆盖·备份·启动、旧进程等待、不可写/启动失败的提示、
+# 16) 自替换升级（36 项；含新版自替换覆盖·备份·启动、旧进程等待、不可写/启动失败的提示、启动即崩回滚、
 #     --finish-update 参数解析、日志读写与只取尾部、回退脚本健壮性、启动清理）
 python tests/update_apply_test.py
 
 # 17) 桌面壳验证：自检内置后端 + Linux 下用虚拟显示器跑真实窗口并截图
 DEBATE_DATA_DIR=/tmp/debate_desktop python desktop.py --selftest
 xvfb-run -a -s "-screen 0 1400x900x24" python desktop.py   # 需 pywebview + Qt/GTK
+
+# 18) 第二轮审计修复回归（32 项，纯本地）：reasoning 不当正文、SSE 编码、Key 作用域、损坏配置备份、
+#     立论不泄题、否定反驳、引用一致、自动选源作用域、sha256 换源、Host 校验、单实例锁等
+python tests/audit_fix_test.py
+
+# 19) 前端修复的浏览器回归（9 项，需先起 8000 与 mock 18081）
+#     Key 重绘保留、关闭外观立即保存、@ 候选不消失、双击只开一场、关“关于”后下载继续
+TEST_BASE=http://127.0.0.1:8000 MOCK_BASE=http://127.0.0.1:18081/v1 python tests/frontend_fix_test.py
 ```
 
-全部测试合计 557 项（接口 32 + 主界面 23 + 补充界面 14 + 修复回归 40 + 用量界面 16 + 外观与通道 64 + 性能 19 + 安装向导 56 + 版本/升级/卸载 98 + 服务商预设与 WorkBuddy 41 + 更新源多选与自动选源 53 + 镜像加速 31 + WorkBuddy 密钥直连 38 + 自替换升级 32），当前全部通过。`tests/installer_test.py` 自己会用 `xvfb-run` 重开虚拟显示器，不需要先起服务器。
+全部测试合计 611 项（接口 32 + 主界面 23 + 补充界面 14 + 修复回归 40 + 用量界面 16 + 外观与通道 65 + 性能 19 + 安装向导 56 + 版本/升级/卸载 105 + 服务商预设与 WorkBuddy 41 + 更新源多选与自动选源 53 + 镜像加速 32 + WorkBuddy 密钥直连 38 + 自替换升级 36 + 第二轮审计修复 32 + 前端修复 9）。`tests/installer_test.py` 自己会用 `xvfb-run` 重开虚拟显示器，不需要先起服务器。
 
 桌面壳已实测（Linux/Xvfb，截图见 `tests/shots/desktop_window.png`）：`desktop.py` 起独立窗口、窗口内渲染同一份聊天界面、无地址栏与标签页、窗口 ID 可被 `xdotool` 找到、`--selftest` 返回 0；Windows 上同一路径改用 WebView2 渲染，未在本环境验证。
 

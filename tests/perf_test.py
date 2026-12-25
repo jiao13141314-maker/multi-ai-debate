@@ -9,6 +9,7 @@ import time
 
 import requests
 from playwright.sync_api import sync_playwright
+from pw_util import launch_browser
 
 BASE = os.environ.get("TEST_BASE", "http://127.0.0.1:8000")
 MOCK = os.environ.get("MOCK_BASE", "http://127.0.0.1:18081/v1")
@@ -106,8 +107,7 @@ def ui_checks():
     sid = r.json()["current"]
 
     with sync_playwright() as p:
-        exe = "/usr/bin/chromium" if os.path.exists("/usr/bin/chromium") else None
-        browser = p.chromium.launch(executable_path=exe, args=["--no-sandbox"]) if exe else p.chromium.launch()
+        browser = launch_browser(p)
         ctx = browser.new_context(viewport={"width": 1280, "height": 840})
         page = ctx.new_page()
         errors = []

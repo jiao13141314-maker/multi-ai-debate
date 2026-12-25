@@ -29,6 +29,7 @@ API_TIMEOUT = 8
 DOWNLOAD_TIMEOUT = (8, 30)
 CACHE_TTL = 300
 CHUNK = 256 * 1024
+STARTUP_GRACE = 5.0  # 新版启动后观察这段时间再删旧版备份
 
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
@@ -75,7 +76,44 @@ def is_newer(candidate, current):
     n = max(len(a), len(b))
     a = a + (0,) * (n - len(a))
     b = b + (0,) * (n - len(b))
-    return a > b
+    if a != b:
+        return a > b
+    # 核心版本相同：按 semver 比较预发布后缀（没有后缀的稳定版 > 同核心的预发布版）
+    pa, pb = _pre_parts(candidate), _pre_parts(current)
+    if pa is None and pb is None:
+        return False
+    if pa is None:
+        return True
+    if pb is None:
+        return False
+    for x, y in zip(pa, pb):
+        if x == y:
+            continue
+        xd, yd = x.isdigit(), y.isdigit()
+        if xd and yd:
+            return int(x) > int(y)
+        if xd != yd:
+            return xd  # 数字标识符在 semver 里低于字母标识符
+        return x > y
+    return len(pa) > len(pb)
+
+
+def _pre_parts(text):
+    """取 semver 预发布标识（'1.4.4-beta.1' -> ('beta','1')）；没有后缀返回 None。"""
+    s = str(text or "").strip()
+    if s[:1] in ("v", "V"):
+        s = s[1:]
+    s = s.split("+", 1)[0]  # build metadata 不参与优先级
+    m = re.match(r"^\d+(?:[.\-_]\d+)*", s)
+    if not m:
+        return None
+    rest = s[m.end():]
+    if not rest.startswith("-"):
+        return None
+    pre = rest[1:]
+    if not pre:
+        return None
+    return tuple(pre.split("."))
 
 
 def normalize_repo(text):
@@ -445,12 +483,21 @@ def _run_download(asset, version, dest_dir=None, mirror=""):
         urls = download_urls(asset, mirror)
         if not urls:
             raise RuntimeError("这个版本没有可直接下载的安装包，请到 Release 页面手动下载")
+        digest = str(asset.get("digest") or "").strip().lower()
+        expected_sha = digest.split(":", 1)[1].strip() if digest.startswith("sha256:") else ""
         received = 0
         sha_hex = ""
         last_err = ""
         for idx, url in enumerate(urls):
             try:
                 received, total, sha_hex = _fetch_file(url, tmp, total)
+                # 校验必须放在循环内：200 的错误页/截断体会走到这里失败，
+                # 此时应当把它当成这个地址下载失败，继续试下一个源。
+                if expected_sha:
+                    if sha_hex != expected_sha:
+                        raise RuntimeError("下载的文件校验失败（sha256 不一致），已丢弃，请重试")
+                elif total and received != total:
+                    raise RuntimeError("下载不完整（%d / %d 字节）" % (received, total))
                 break
             except Exception as exc:
                 last_err = str(exc)
@@ -462,12 +509,6 @@ def _run_download(asset, version, dest_dir=None, mirror=""):
                 if idx == len(urls) - 1:
                     raise RuntimeError(last_err)
                 _set_dl(received=0, pct=0.0, error="")  # 换下一个下载地址重试
-        digest = str(asset.get("digest") or "").strip().lower()
-        if digest.startswith("sha256:"):
-            if sha_hex != digest.split(":", 1)[1].strip():
-                raise RuntimeError("下载的文件校验失败（sha256 不一致），已丢弃，请重试")
-        elif total and received != total:
-            raise RuntimeError("下载不完整（%d / %d 字节）" % (received, total))
         try:
             if os.path.exists(final):
                 os.remove(final)
@@ -806,22 +847,53 @@ def finish_update(target_exe, old_pid="", src=None):
 
     log_line("已覆盖目标：%s" % dst)
 
+    has_bak = os.path.isfile(bak)
     # 3) 启动新版
     try:
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        subprocess.Popen([dst], cwd=os.path.dirname(dst) or None, creationflags=flags, close_fds=True)
+        child = subprocess.Popen([dst], cwd=os.path.dirname(dst) or None, creationflags=flags, close_fds=True)
         log_line("已启动新版：%s" % dst)
     except Exception as exc:
         log_line("替换成功但启动新版失败：%s" % exc)
+        if has_bak:
+            try:
+                os.replace(bak, dst)
+                log_line("已把旧版恢复回去")
+                _notify("自动打开新版失败（%s）。\n已自动恢复旧版本，请重新打开：\n%s" % (exc, dst))
+                return 1
+            except OSError as rexc:
+                log_line("回滚旧版失败：%s" % rexc)
         _notify("已经更新到新版，但自动打开失败，请手动双击打开：\n%s" % dst)
         return 1
 
-    # 4) 清理备份（新版已起来，出问题也能重新下载）
-    try:
-        if os.path.exists(bak):
+    # 4) 观察新版启动：若启动即非 0 退出就回滚旧版；活过启动抖动才删备份
+    rc = child.poll()
+    deadline = time.time() + STARTUP_GRACE
+    while rc is None and time.time() < deadline:
+        time.sleep(0.2)
+        rc = child.poll()
+    if rc is not None and rc != 0:
+        log_line("新版启动异常退出（exit=%s），准备回滚" % rc)
+        if has_bak:
+            try:
+                os.replace(bak, dst)
+                log_line("已回滚到旧版：%s" % dst)
+                _notify("新版启动失败（退出码 %s），已自动恢复旧版本。\n请重新双击打开：\n%s" % (rc, dst))
+                return 1
+            except OSError as rexc:
+                log_line("回滚失败：%s" % rexc)
+                _notify("新版启动失败（退出码 %s），且自动回滚失败。\n请手动把备份文件改回原名：\n%s → %s" % (rc, bak, dst))
+                return 1
+        log_line("新版启动失败且没有旧版备份可回滚")
+        _notify("新版启动失败（退出码 %s），且没有旧版备份可回滚。\n请手动重新安装：\n%s" % (rc, dst))
+        return 1
+
+    # 5) 确认新版已经跑起来（仍在运行或正常退出）后才清理旧备份
+    if has_bak:
+        try:
             os.remove(bak)
-    except OSError:
-        pass
+        except OSError:
+            pass
     return 0
 
 
@@ -838,16 +910,13 @@ def finish_update_from_args(argv):
 
 
 def cleanup_update_leftovers():
-    """启动时收拾上一次升级留下的东西：旧版备份、临时下载的 exe（正在用的除外）。"""
+    """启动时收拾上一次升级留下的一次性下载文件（正在用的除外）。
+
+    旧版 .bak 不在这里删：它可能是升级过程中还没确认新版的回滚备份，
+    由 finish_update 确认新版启动成功后再清理。
+    """
     try:
         exe = sys.executable if is_frozen() else ""
-        if exe:
-            bak = exe + ".bak"
-            if os.path.isfile(bak):
-                try:
-                    os.remove(bak)
-                except OSError:
-                    pass
         update_dir = os.path.join(tempfile.gettempdir(), "MultiAIDebate-update")
         if os.path.isdir(update_dir):
             for name in os.listdir(update_dir):

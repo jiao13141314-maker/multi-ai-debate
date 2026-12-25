@@ -12,6 +12,7 @@ import time
 
 import requests
 from playwright.sync_api import sync_playwright
+from pw_util import launch_browser
 
 BASE = os.environ.get("TEST_BASE", "http://127.0.0.1:8000")
 MOCK = os.environ.get("MOCK_BASE", "http://127.0.0.1:18081/v1")
@@ -73,7 +74,7 @@ def main():
 
     errors = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path="/usr/bin/chromium", args=["--no-sandbox"])
+        browser = launch_browser(p)
         page = browser.new_context(viewport={"width": 1280, "height": 840}).new_page()
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
@@ -156,7 +157,7 @@ def main():
         url = "http://127.0.0.1:%d" % port
         check("带口令实例启动成功", wait_http(url + "/"), True)
         with sync_playwright() as p:
-            browser = p.chromium.launch(executable_path="/usr/bin/chromium", args=["--no-sandbox"])
+            browser = launch_browser(p)
             page = browser.new_context(viewport={"width": 1280, "height": 840}).new_page()
             tok_errors = []
             page.on("pageerror", lambda e: tok_errors.append(str(e)))

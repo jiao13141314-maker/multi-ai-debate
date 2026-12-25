@@ -79,6 +79,11 @@ def unit_checks():
     check("is_newer 同版本不算新", not update.is_newer("1.2.0", "v1.2.0"))
     check("is_newer 1.2 与 1.2.0 等价", not update.is_newer("1.2", "1.2.0") and not update.is_newer("1.2.0", "1.2"))
     check("is_newer 非法输入不误报", not update.is_newer("", "1.2.0") and not update.is_newer("1.2.0", "x"))
+    check("semver 稳定版比同核心预发布版新", update.is_newer("1.4.4", "1.4.4-beta"))
+    check("semver 预发布版不比同核心稳定版新", not update.is_newer("1.4.4-beta", "1.4.4"))
+    check("semver beta.10 > beta.2（数字段按数值比）", update.is_newer("1.4.4-beta.10", "1.4.4-beta.2"))
+    check("semver beta > alpha", update.is_newer("1.4.4-beta", "1.4.4-alpha"))
+    check("semver build metadata 不参与比较", not update.is_newer("1.4.4+abc", "1.4.4"))
 
     # 仓库名规范化
     check("normalize_repo 原样", update.normalize_repo("a/b") == "a/b")
@@ -115,6 +120,30 @@ def unit_checks():
     check("--silent 时不弹完成框", "$silent = $true" in ps_purge and "if (-not $silent) {" in ps)
     check("卸载脚本自清理", "Remove-Item -LiteralPath $PSCommandPath" in ps)
     check("确认文案说明三种选择", all(k in uninstall.build_confirm_text("C:\\data") for k in ("「是」", "「否」", "「取消」", "C:\\data")))
+    check("卸载脚本在 exe 删不掉时不装成功", "if (Test-Path -LiteralPath $exe) {" in ps and "卸载失败" in ps)
+
+    # 交互确认框的“否=保留数据”必须压过命令行 --purge-data
+    old_schedule = uninstall.schedule
+    old_data_env = os.environ.get("DEBATE_DATA_DIR")
+    tmp_data = tempfile.mkdtemp(prefix="uninst-check-")
+    os.environ["DEBATE_DATA_DIR"] = tmp_data
+    try:
+        captured = {}
+        uninstall.schedule = lambda **kw: (captured.update(kw), (True, ""))[1]
+        uninstall.run_cli(["--uninstall", "--purge-data"], confirm=lambda d: "keep", write=lambda s: None)
+        check("交互确认选 keep 时带 --purge-data 也不删数据", captured.get("purge_data") is False, captured)
+        uninstall.run_cli(["--uninstall"], confirm=lambda d: "purge", write=lambda s: None)
+        check("交互确认选 purge 才删数据", captured.get("purge_data") is True, captured)
+        captured.clear()
+        uninstall.run_cli(["--uninstall", "--purge-data", "--silent"], write=lambda s: None)
+        check("静默 --purge-data 仍按参数清数据", captured.get("purge_data") is True, captured)
+    finally:
+        uninstall.schedule = old_schedule
+        if old_data_env is None:
+            os.environ.pop("DEBATE_DATA_DIR", None)
+        else:
+            os.environ["DEBATE_DATA_DIR"] = old_data_env
+        shutil.rmtree(tmp_data, ignore_errors=True)
 
     # 注册表脚本（Windows 上由安装器调用）
     reg = os.path.join(ROOT, "build", "windows", "register_app.ps1")
@@ -221,12 +250,12 @@ def api_checks(base, tmp):
 
 def ui_checks(base):
     from playwright.sync_api import sync_playwright
+    from pw_util import launch_browser
 
     from app import version
 
-    exe = "/usr/bin/chromium" if os.path.exists("/usr/bin/chromium") else None
     with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=exe, args=["--no-sandbox"]) if exe else p.chromium.launch()
+        browser = launch_browser(p)
         ctx = browser.new_context(viewport={"width": 1280, "height": 860})
         ctx.grant_permissions(["clipboard-read", "clipboard-write"])
         page = ctx.new_page()
@@ -308,17 +337,23 @@ def uninstall_checks(tmp):
     u = subprocess.run([sys.executable, "desktop.py", "--uninstall", "--silent"], cwd=ROOT, env=env,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     out = u.stdout.decode("utf-8", "replace")
-    check("非 Windows 下 --uninstall 明确拒绝", u.returncode == 1 and "Windows" in out, out.strip()[:120])
+    if sys.platform == "win32":
+        # Windows 源码运行时 sys.executable 是 python.exe；桌面入口必须直接拒绝，
+        # 否则测试会把真实的 Python 安装目录当“程序本体”交给卸载脚本。
+        check("Windows 源码运行 --uninstall 明确拒绝（不碰 Python）",
+              u.returncode == 1 and "只支持打包" in out, out.strip()[:120])
+    else:
+        check("非 Windows 下 --uninstall 明确拒绝", u.returncode == 1 and "Windows" in out, out.strip()[:120])
 
-    # 确认框：取消 = 什么都不做
-    lines = []
-    rc = uninstall.run_cli(["--uninstall"], confirm=lambda d: "cancel", write=lines.append)
-    check("确认框选取消则退出码 0", rc == 0 and any("已取消" in l for l in lines), lines)
+        # 确认框：取消 = 什么都不做
+        lines = []
+        rc = uninstall.run_cli(["--uninstall"], confirm=lambda d: "cancel", write=lines.append)
+        check("确认框选取消则退出码 0", rc == 0 and any("已取消" in l for l in lines), lines)
 
-    # 确认框：只卸程序（Linux 上 schedule 会失败并给出原因，但不应崩溃）
-    lines2 = []
-    rc2 = uninstall.run_cli(["--uninstall"], confirm=lambda d: "keep", write=lines2.append)
-    check("确认后走卸载流程（非 Windows 报不可用）", rc2 == 1 and any("Windows" in l for l in lines2), lines2)
+        # 确认框：只卸程序（Linux 上 schedule 会失败并给出原因，但不应崩溃）
+        lines2 = []
+        rc2 = uninstall.run_cli(["--uninstall"], confirm=lambda d: "keep", write=lines2.append)
+        check("确认后走卸载流程（非 Windows 报不可用）", rc2 == 1 and any("Windows" in l for l in lines2), lines2)
 
     # 安装了但 exe 不存在时，build_ps1 依然生成合法脚本（路径含空格与引号）
     ps = uninstall.build_ps1("C:\\Program Files\\O'Brien\\MultiAIDebate.exe", "C:\\Program Files\\O'Brien",

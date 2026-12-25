@@ -132,10 +132,49 @@ def test_finish_update_failing_launch():
         with open(dst, "wb") as fh:
             fh.write(b"OLD")
         rc = update.finish_update(dst, 0, src=src)
-        check("文件已替换但启动失败：返回非 0 且弹提示", rc != 0 and notes and "手动双击打开" in notes[0], notes[:1])
+        check("启动失败：返回非 0 且提示已恢复旧版", rc != 0 and notes and "已自动恢复旧版本" in notes[0], notes[:1])
         with open(dst, "rb") as fh:
-            check("启动失败时文件仍是新版", fh.read() == b"NEW")
-        check("日志写明启动失败原因", "启动新版失败" in update.read_log())
+            check("启动失败时已回滚旧版", fh.read() == b"OLD")
+        check("日志写明启动失败/回滚", "已把旧版恢复回去" in update.read_log())
+    finally:
+        update.subprocess.Popen, update._notify = old_pop, old_notify
+        if old_data is None:
+            os.environ.pop("DEBATE_DATA_DIR", None)
+        else:
+            os.environ["DEBATE_DATA_DIR"] = old_data
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_finish_update_crash_rolls_back():
+    """新版能启动进程但立刻以非 0 退出：不能把备份删了，要回滚旧版。"""
+    tmp = tempfile.mkdtemp(prefix="wb-upd3-")
+    old_data = os.environ.get("DEBATE_DATA_DIR")
+    os.environ["DEBATE_DATA_DIR"] = os.path.join(tmp, "data")
+    old_pop, old_notify = update.subprocess.Popen, update._notify
+    notes = []
+
+    class CrashPopen(object):
+        def __init__(self, args, **kw):
+            pass
+
+        def poll(self):
+            return 1
+
+    update.subprocess.Popen = CrashPopen
+    update._notify = lambda text, error=True: notes.append(text)
+    try:
+        src = os.path.join(tmp, "new.exe")
+        dst = os.path.join(tmp, "MultiAIDebate.exe")
+        with open(src, "wb") as fh:
+            fh.write(b"NEW")
+        with open(dst, "wb") as fh:
+            fh.write(b"OLD")
+        rc = update.finish_update(dst, 0, src=src)
+        check("新版启动即退出：返回非 0", rc != 0, rc)
+        with open(dst, "rb") as fh:
+            check("新版启动即退出：已回滚旧版", fh.read() == b"OLD")
+        check("新版启动即退出：旧版备份已被回滚消耗", not os.path.exists(dst + ".bak"))
+        check("新版启动即退出：弹窗说明已恢复旧版", notes and "已自动恢复旧版本" in notes[0], notes[:1])
     finally:
         update.subprocess.Popen, update._notify = old_pop, old_notify
         if old_data is None:
@@ -248,6 +287,7 @@ def test_api():
 def main():
     test_finish_update()
     test_finish_update_failing_launch()
+    test_finish_update_crash_rolls_back()
     test_args_and_log()
     test_script_and_cleanup()
     test_apply_paths()

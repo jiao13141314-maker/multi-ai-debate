@@ -192,15 +192,15 @@ def api_checks(base):
 
 def ui_checks(base):
     from playwright.sync_api import sync_playwright
+    from pw_util import launch_browser
 
     from app import version
 
     # 先塞两个自定义源，界面才有的看
     requests.post(base + "/api/settings", timeout=5,
                   json={"update_repo": version.UPDATE_REPO, "update_sources": ["foo/normal", "foo/slow"], "update_auto": True})
-    exe = "/usr/bin/chromium" if os.path.exists("/usr/bin/chromium") else None
     with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=exe, args=["--no-sandbox"]) if exe else p.chromium.launch()
+        browser = launch_browser(p)
         ctx = browser.new_context(viewport={"width": 1280, "height": 880})
         page = ctx.new_page()
         errors = []

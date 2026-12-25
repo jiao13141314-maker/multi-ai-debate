@@ -177,7 +177,8 @@ class DebateEngine:
             live = self.lives.get(sid)
             data["live"] = dict(live) if live else None
             data["running"] = self.is_running(sid)
-            data["usage"] = usage.summarize_messages(msgs)
+            data["usage"] = usage.summarize_messages(
+                msgs, self.store.get_settings().get("price_unit") or usage.DEFAULT_UNIT)
         return data
 
     # ================= 计划 =================
@@ -237,6 +238,14 @@ class DebateEngine:
                 completed = self._exec_step(session, step, idx, stop)
                 if session.get("awaiting"):
                     # 提示词接入的角色：挂起，等用户把网页 AI 的回答贴回来再继续
+                    # 若用户恰好在进入等待的瞬间点了停止，也以停止为准，
+                    # 不能留下“线程已退出但状态还是 waiting”的僵尸等待条。
+                    if stop.is_set():
+                        with self.lock:
+                            session.pop("awaiting", None)
+                            session["step_index"] = idx
+                            session["status"] = "paused"
+                            session["updated_at"] = now_iso()
                     break
                 if not completed:
                     # 还没产出任何内容就被停止：回滚步数，继续时重跑这一步
@@ -400,10 +409,15 @@ class DebateEngine:
             quote = self._quote_of(target)
             if quote and quote.get("ref"):
                 ref = quote["ref"]
-                if re.search(r"质疑\s*#\s*\d+", content):
-                    content = re.sub(r"质疑\s*#\s*\d+", "质疑 #%d" % ref, content, count=1)
+                author = quote.get("author") or "对方"
+                # 编号和括号里的作者名必须一起改，否则会出现“质疑 #3（甲）”
+                # 但 quote 是乙的 #3 这种正文与引用错位。
+                pat = r"质疑\s*#\s*\d+(?:\s*[（(][^）)\r\n]{0,30}[）)])?"
+                m = re.search(pat, content)
+                if m:
+                    content = content[:m.start()] + "质疑 #%d（%s）" % (ref, author) + content[m.end():]
                 else:
-                    content = "质疑 #%d（%s）：%s" % (ref, quote.get("author") or "对方", content)
+                    content = "质疑 #%d（%s）：%s" % (ref, author, content)
         else:
             quote = self._resolve_quote(session, step, role, content, pre_quote, target_id)
         max_chars = session.get("max_chars", DEFAULT_CHARS)
@@ -434,16 +448,23 @@ class DebateEngine:
         """拼一段可直接粘到任意网页版 AI 的提示词。"""
         kind = role.get("kind", "proposer")
         max_chars = session.get("max_chars", DEFAULT_CHARS)
-        history = self._history(session, limit=60)
         lines = [
             "你现在要扮演多 AI 辩论里的角色「%s」，角色定位：%s（%s）。" % (
                 role.get("name"), KIND_LABEL.get(kind, "提议"), KIND_DESC.get(kind, "")),
             "辩题：%s" % session.get("topic"),
             "输出要求：中文口语，只输出你的发言正文，不超过 %d 字；不要标题、不要分点、不要解释你是 AI。" % max_chars,
             "",
-            "【此前的发言记录】",
-            history if history else "（暂时没有其他发言）",
-            "",
+        ]
+        # 第一轮立论是盲立论：API 通道的 _build_messages 不给 opening 注入历史，
+        # 在线粘贴通道也一样，否则后面的角色能看到前面角色的立论。
+        if step.get("phase") != "opening":
+            history = self._history(session, limit=60)
+            lines += [
+                "【此前的发言记录】",
+                history if history else "（暂时没有其他发言）",
+                "",
+            ]
+        lines += [
             "【这一轮你的任务】",
             self._manual_task(session, step, role),
             "",
@@ -672,6 +693,10 @@ class DebateEngine:
         if step["phase"] == "rebuttal":
             if content.startswith("接受") or content.startswith("反驳"):
                 return content
+            # “我不接受/无法接受…”绝不是“接受并修改”。先排除否定说法，
+            # 否则会被强加“接受并修改：”前缀并被收敛卡片算成接受。
+            if re.search(r"(?:不|未|无法|不能|难以|拒绝|不同意).{0,6}接受", content[:30]):
+                return "反驳并说明理由：" + content
             if "接受" in content[:24]:
                 return "接受并修改：" + content
             return "反驳并说明理由：" + content

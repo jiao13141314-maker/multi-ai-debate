@@ -12,6 +12,7 @@ import re
 import sys
 import threading
 import time
+import ipaddress
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
@@ -64,9 +65,40 @@ def _same_origin(request):
             return False
         return netloc.lower() == (request.headers.get("host") or "").lower()
     site = (request.headers.get("sec-fetch-site") or "").lower()
-    if site and site not in ("same-origin", "same-site", "none"):
+    if site and site not in ("same-origin", "none"):
         return False
     return True
+
+
+def _is_loopback_host(host_header):
+    """Host 里的主机名是不是本机（用于无口令的默认本机模式）。"""
+    host = (host_header or "").strip()
+    if not host:
+        return False
+    try:
+        name = urlparse("//" + host).hostname
+    except ValueError:
+        return False
+    if not name:
+        return False
+    if name.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(name).is_loopback
+    except ValueError:
+        return False
+
+
+def _same_base_url(a, b):
+    """两个 API 地址是否指向同一个入口（用于决定能否复用已保存的 Key）。"""
+    def norm(u):
+        s = str(u or "").strip().rstrip("/")
+        if s.endswith("/chat/completions"):
+            s = s[: -len("/chat/completions")].rstrip("/")
+        return s.lower()
+
+    na = norm(a)
+    return bool(na) and na == norm(b)
 
 
 async def read_json_object(request):
@@ -84,6 +116,10 @@ async def read_json_object(request):
 async def guard(request: Request, call_next):
     path = request.url.path
     if path.startswith("/api/"):
+        # DNS rebinding：恶意域名重解析到 127.0.0.1 后，Origin 与 Host 都是它自己，
+        # 仅比较 Origin/Host 不够。默认无口令的本机模式必须限制 Host 只能是回环地址。
+        if not ACCESS_TOKEN and not _is_loopback_host(request.headers.get("host")):
+            return JSONResponse({"error": "只允许通过本机地址访问"}, status_code=403)
         if request.method in MUTATING_METHODS and not _same_origin(request):
             return JSONResponse({"error": "跨站请求被拒绝"}, status_code=403)
         if ACCESS_TOKEN:
@@ -129,6 +165,7 @@ def _session_payload(session_id=None, after=None):
         "auth_required": bool(ACCESS_TOKEN),
         "version": appver.VERSION,
         "self_update": update.can_self_update(),
+        "data_warnings": list(getattr(store, "data_warnings", [])),
     }
 
 
@@ -171,7 +208,11 @@ def _resolve_update(force=False):
     """按设置决定：自动模式或开了镜像加速时并发测速（仓库 × 镜像）挑最快的，否则只用当前选中的源。"""
     cands = _update_candidates()
     mirrors = _update_mirror_list()
-    if (_update_auto() and len(cands) > 1) or mirrors:
+    if not _update_auto():
+        # 关掉“自动选最快的源”就只用当前选中的仓库；镜像仍可以在它自己的
+        # 多个反代之间选最快的，但绝不能把其它自定义仓库拿来更新。
+        cands = cands[:1]
+    if (len(cands) > 1) or mirrors:
         res = update.check_best(cands, force=force, mirrors=mirrors)
     else:
         res = update.check_latest(cands[0] if cands else _update_repo(), force=force)
@@ -326,8 +367,13 @@ async def api_providers_models(request: Request):
     if not api_key and body.get("role_id"):
         # 密钥框留空时用已保存的密钥去读模型列表（前端拿不到明文）
         saved = store.get_role(str(body.get("role_id")))
-        if saved:
-            api_key = (saved.get("api_key") or "").strip()
+        if saved and (saved.get("api_key") or "").strip():
+            if _same_base_url(base_url, saved.get("base_url")):
+                api_key = (saved.get("api_key") or "").strip()
+            else:
+                return JSONResponse(
+                    {"error": "API 地址和已保存的不一致，请先填写新的 API Key 再读取模型"},
+                    status_code=400)
     if not base_url:
         return JSONResponse({"error": "先填写 API 地址"}, status_code=400)
     models, err = providers.list_models(base_url, api_key)
@@ -608,7 +654,7 @@ def api_export_session(sid: str):
     session, err = _require_session(sid)
     if err:
         return err
-    md = build_markdown(session)
+    md = build_markdown(session, unit=store.get_settings().get("price_unit"))
     filename = "%s_%s.md" % (safe_filename(session.get("title") or session.get("topic")), time.strftime("%Y%m%d-%H%M%S"))
     folder = os.path.join(str(data_dir()), "exports")
     os.makedirs(folder, exist_ok=True)
@@ -623,7 +669,7 @@ def api_export_markdown(sid: str):
     session, err = _require_session(sid)
     if err:
         return err
-    md = build_markdown(session)
+    md = build_markdown(session, unit=store.get_settings().get("price_unit"))
     filename = safe_filename(session.get("title") or session.get("topic")) + ".md"
     from urllib.parse import quote
     headers = {"Content-Disposition": "attachment; filename*=UTF-8''%s" % quote(filename)}

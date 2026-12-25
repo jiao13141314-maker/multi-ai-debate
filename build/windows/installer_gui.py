@@ -415,7 +415,8 @@ def open_folder(path):
 # ---------------------------------------------------------------- 命令行模式
 
 
-def run_cli(src_exe, default_dir=DEFAULT_DIR, initial_dir=None, desktop=True, startmenu=True, silent=False):
+def run_cli(src_exe, default_dir=DEFAULT_DIR, initial_dir=None, desktop=True, startmenu=True, silent=False,
+            shortcut_runner=None, registry_runner=None):
     """无界面安装：--silent 全自动；否则在控制台问答。"""
     dest = initial_dir
     if not silent:
@@ -443,6 +444,8 @@ def run_cli(src_exe, default_dir=DEFAULT_DIR, initial_dir=None, desktop=True, st
             startmenu=startmenu,
             progress=progress,
             log=None if silent else (lambda line: sys.stdout.write("\n  " + line + "\n")),
+            shortcut_runner=shortcut_runner,
+            registry_runner=registry_runner,
         )
     except InstallError as exc:
         sys.stdout.write("\n")
@@ -469,6 +472,13 @@ def run_cli(src_exe, default_dir=DEFAULT_DIR, initial_dir=None, desktop=True, st
 def run_selftest(verbose=True):
     """不弹窗，跑一遍核心逻辑（真实读写临时目录，用假 exe）。"""
     problems = []
+    # 自检绝不能碰真实桌面/开始菜单快捷方式和 HKCU 卸载登记；
+    # 所有会走到这些副作用的调用都必须显式注入不会落盘的 runner。
+    def stub_shortcuts(*args, **kwargs):
+        return True, ""
+
+    def stub_registry(*args, **kwargs):
+        return True, ""
 
     def check(name, cond, detail=""):
         if verbose:
@@ -513,6 +523,7 @@ def run_selftest(verbose=True):
             progress=lambda f, s: calls.append((f, s)),
             log=lambda l: None,
             shortcut_runner=lambda exe, d, s: (calls.append(("sc", (exe, d, s))), (True, "stub ok"))[1],
+            registry_runner=stub_registry,
         )
         check("安装后 exe 存在", os.path.isfile(os.path.join(dest, EXE_NAME)))
         with open(os.path.join(dest, EXE_NAME), "rb") as fh:
@@ -544,17 +555,21 @@ def run_selftest(verbose=True):
         check("登记失败降级为警告", res_reg_fail["registry"]["ok"] is False and len(res_reg_fail["warnings"]) == 1)
 
         # 源=目标 时跳过复制，不报错
-        res2 = install(src, os.path.dirname(src), desktop=False, startmenu=False)
+        res2 = install(src, os.path.dirname(src), desktop=False, startmenu=False,
+                       shortcut_runner=stub_shortcuts, registry_runner=stub_registry)
         check("源=目标 跳过复制", res2["same"] is True and res2["copied"] is False)
 
         # 快捷方式失败只给警告，不抛异常
-        res3 = install(src, dest, shortcut_runner=lambda e, d, s: (False, "boom"))
+        res3 = install(src, dest, shortcut_runner=lambda e, d, s: (False, "boom"),
+                       registry_runner=stub_registry)
         check("快捷方式失败降级为警告", len(res3["warnings"]) == 1 and res3["copied"] is True)
         check("快捷方式失败时不误标成功", res3["shortcuts"]["desktop"] is False)
 
         # 只勾开始菜单时 runner 参数正确
         seen = {}
-        install(src, dest, desktop=False, startmenu=True, shortcut_runner=lambda e, d, s: (seen.update(d=d, s=s), (True, ""))[1])
+        install(src, dest, desktop=False, startmenu=True,
+                shortcut_runner=lambda e, d, s: (seen.update(d=d, s=s), (True, ""))[1],
+                registry_runner=stub_registry)
         check("选项透传给 runner", seen == {"d": False, "s": True})
 
         # 缺程序源
@@ -572,7 +587,8 @@ def run_selftest(verbose=True):
             check("目标是文件时应报错", True)
 
         # CLI 逻辑（静默安装）
-        rc = run_cli(src, initial_dir=os.path.join(tmp, "cli_dest"), silent=True)
+        rc = run_cli(src, initial_dir=os.path.join(tmp, "cli_dest"), silent=True,
+                     shortcut_runner=stub_shortcuts, registry_runner=stub_registry)
         check("run_cli 静默安装成功", rc == 0 and os.path.isfile(os.path.join(tmp, "cli_dest", EXE_NAME)))
         rc2 = run_cli(os.path.join(tmp, "nope.exe"), initial_dir=os.path.join(tmp, "cli_dest"), silent=True)
         check("run_cli 缺程序返回 1", rc2 == 1)

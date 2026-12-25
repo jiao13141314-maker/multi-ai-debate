@@ -174,8 +174,10 @@ def _extract_text(data):
             if isinstance(item, dict) and item.get("text"):
                 parts.append(str(item["text"]))
         content = "".join(parts)
+    # 不要把 reasoning_content 当成可见回答：DeepSeek reasoner 等模型会先发
+    # 思考分片、再发 content，混进正文会让“思考过程”被当发言并截掉真正的答案。
     if not content:
-        content = msg.get("reasoning_content") or ""
+        return ""
     return str(content or "")
 
 
@@ -237,10 +239,13 @@ def _stream_once(url, headers, payload, timeout, key, usage_out=None):
 
         got = False
         try:
-            for raw in resp.iter_lines(decode_unicode=True):
+            # SSE 规范规定 UTF-8，但很多中转的 Content-Type 不带 charset。
+            # 交给 requests 的 decode_unicode 会被当成 ISO-8859-1 解码出乱码，
+            # 所以这里自己按字节读、显式用 UTF-8 解码。
+            for raw in resp.iter_lines(decode_unicode=False):
                 if raw is None:
                     continue
-                line = raw.strip()
+                line = raw.decode("utf-8", errors="replace").strip() if isinstance(raw, bytes) else str(raw).strip()
                 if not line or not line.startswith("data:"):
                     continue
                 data_str = line[5:].strip()

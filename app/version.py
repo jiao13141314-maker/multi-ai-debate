@@ -3,7 +3,7 @@
 
 APP_NAME = "多AI辩论"
 APP_ID = "MultiAIDebate"
-VERSION = "1.4.3"
+VERSION = "1.4.4"
 
 # 版本检测与升级包的来源仓库（GitHub 的 owner/repo）。
 # 可在界面「关于与更新」里改成自己的仓库/fork，或用环境变量 DEBATE_UPDATE_REPO 覆盖。

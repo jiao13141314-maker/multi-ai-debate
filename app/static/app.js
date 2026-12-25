@@ -26,6 +26,10 @@
     updateInfo: null,
     hasNew: false,
     dlTimer: null,
+    dlActive: false,
+    dlPolling: false,
+    creatingDebate: false,
+    dataWarned: false,
     providers: null,
     defaultRepo: "",
     updateSources: null,
@@ -64,6 +68,7 @@
   var stickBottom = true;
   var pillShown = false;
   var atState = { open: false, items: [], index: 0, start: 0, end: 0 };
+  var atBlurTimer = null;
   var toastTimer = null;
   var renameSid = null;
   var menuSid = null;
@@ -614,6 +619,10 @@
   /* ------------------------------ 轮询 ------------------------------ */
 
   function applyState(data) {
+    if (data.data_warnings && data.data_warnings.length && !S.dataWarned) {
+      S.dataWarned = true;
+      toast(data.data_warnings[0]);
+    }
     if (data.roles) S.roles = data.roles;
     if (data.sessions) S.sessions = data.sessions;
     if (data.limits) S.limits = data.limits;
@@ -719,12 +728,12 @@
 
   function maybePromptUnfinished() {
     if (promptShown) return;
-    promptShown = true;
     var d = S.session;
     if (!d || d.status !== "paused" || !(d.messages || []).length) return;
     if (!(d.plan || []).length || (d.step_index || 0) >= (d.plan || []).length) return;
     var dismissed = sessionStorage.getItem("dismissed_" + d.id);
     if (dismissed) return;
+    promptShown = true;
     $("#unfinishedText").textContent = "「" + (d.title || "未命名辩论") + "」停在第 " +
       (d.step_index || 0) + "/" + (d.plan || []).length + " 步（" + (PHASE_NAME[d.phase] || "进行中") +
       "）。上次有一场未完成的辩论，是否继续？";
@@ -842,6 +851,7 @@
   }
 
   function submitNewDebate() {
+    if (S.creatingDebate) return;
     var topic = ($("#newTopic").value || "").trim();
     if (!topic) { toast("请填写辩题"); return; }
     var rounds = parseInt($("#newRounds").value, 10) || 2;
@@ -849,6 +859,9 @@
     if (chars < 40) chars = 40;
     if (chars > 400) chars = 400;
     var aiHost = $("#newAiHost").checked;
+    S.creatingDebate = true;
+    var startBtn = $("#btnStartDebate");
+    if (startBtn) startBtn.disabled = true;
     api("POST", "/api/sessions", { topic: topic, rounds: rounds, max_chars: chars, ai_host: aiHost }).then(function (res) {
       $("#newMask").classList.add("hidden");
       S.viewId = res.current;
@@ -868,6 +881,9 @@
         $("#newMask").classList.add("hidden");
         openConfig();
       }
+    }).then(function () {
+      S.creatingDebate = false;
+      if (startBtn) startBtn.disabled = false;
     });
   }
 
@@ -1219,8 +1235,9 @@
       return;
     }
     list.innerHTML = S.configRoles.map(function (r, idx) {
-      var hasKey = !!r.has_key || !!(r.api_key && String(r.api_key).indexOf("•") < 0);
-      var keyPh = hasKey ? ("已保存：" + (r.api_key || "••••") + "（留空不修改）") : "sk-...（仅保存在本机）";
+      var rawKey = (r.api_key && String(r.api_key).indexOf("•") < 0 && r.api_key !== "***") ? String(r.api_key) : "";
+      var hasKey = !!r.has_key || !!rawKey;
+      var keyPh = hasKey ? (rawKey ? "已填写（保存后生效）" : ("已保存：" + (r.api_key || "••••") + "（留空不修改）")) : "sk-...（仅保存在本机）";
       var kindOpts = KIND_OPTIONS.map(function (opt) {
         return '<option value="' + opt[0] + '"' + (r.kind === opt[0] ? " selected" : "") + ">" + opt[1] + "</option>";
       }).join("");
@@ -1264,7 +1281,7 @@
             '<div class="field"><label title="按 token 用量换算成金额：填该模型在服务商处的每百万 tokens 价格；填 0 就只统计 token、不算钱">输出单价（' + esc(S.unit || "元") + ' / 百万 tokens，可选）</label>' +
               '<input class="f-price-out" type="number" min="0" step="0.01" value="' + esc(r.price_out || 0) + '" placeholder="0"></div>' +
             '<div class="field full"><label>API Key</label><div class="key-wrap">' +
-              '<input class="f-key" type="password" value="" placeholder="' + esc(keyPh) + '" autocomplete="off">' +
+              '<input class="f-key" type="password" value="' + esc(rawKey) + '" placeholder="' + esc(keyPh) + '" autocomplete="off">' +
               '<button class="eye-btn" type="button">显示</button></div></div>' +
           "</div>" +
           '<div class="role-foot">' + connectionChip(r) +
@@ -1626,7 +1643,12 @@
   function closeAppear() {
     S.appearOpen = false;
     $("#appearMask").classList.add("hidden");
-    if (appearTimer) { clearTimeout(appearTimer); appearTimer = null; }
+    if (appearTimer) {
+      // 别把用户刚拖完/选完的改动连同防抖定时器一起丢掉：关闭时立刻补发保存。
+      clearTimeout(appearTimer);
+      appearTimer = null;
+      sendAppearSave();
+    }
   }
 
   function syncAppearForm() {
@@ -1644,27 +1666,32 @@
     });
   }
 
+  function sendAppearSave() {
+    if (!S.settingsDirty) return;
+    var snapshot = JSON.stringify(S.settings);
+    api("POST", "/api/settings", S.settings).then(function (res) {
+      // 保存期间用户又改了，就等下一次保存，不要清 dirty
+      if (JSON.stringify(S.settings) === snapshot) S.settingsDirty = false;
+      var h = $("#appearHint");
+      if (h) {
+        h.textContent = "已保存";
+        setTimeout(function () { if (h.textContent === "已保存") h.textContent = ""; }, 1400);
+      }
+    }).catch(function (err) {
+      S.settingsDirty = false;
+      toast(err.message || "保存外观设置失败");
+    });
+  }
+
   /** 乐观更新 + 防抖保存：滑杆拖动时不会每次都打请求。 */
   function queueSaveAppear(patch) {
     S.settings = Object.assign({}, S.settings, patch);
     S.settingsDirty = true;
     applyAppearance(S.settings);
     if (appearTimer) clearTimeout(appearTimer);
-    var snapshot = JSON.stringify(S.settings);
     appearTimer = setTimeout(function () {
       appearTimer = null;
-      api("POST", "/api/settings", S.settings).then(function (res) {
-        // 保存期间用户又改了，就等下一次保存，不要清 dirty
-        if (JSON.stringify(S.settings) === snapshot) S.settingsDirty = false;
-        var h = $("#appearHint");
-        if (h) {
-          h.textContent = "已保存";
-          setTimeout(function () { if (h.textContent === "已保存") h.textContent = ""; }, 1400);
-        }
-      }).catch(function (err) {
-        S.settingsDirty = false;
-        toast(err.message || "保存外观设置失败");
-      });
+      sendAppearSave();
     }, 220);
   }
 
@@ -2206,6 +2233,11 @@
     $("#repoProbe").classList.add("hidden");
     refreshRepoSources();
     if (S.updateInfo) renderUpdate(S.updateInfo);
+    if (S.dlActive) {
+      // 关闭“关于”不会中断下载轮询；重新打开时把进度界面接回来。
+      $("#updateProgressWrap").classList.remove("hidden");
+      pollDownload();
+    }
   }
 
   /** 检查结果里带上「实际用的哪个源、多快」 */
@@ -2223,7 +2255,6 @@
     S.aboutOpen = false;
     closeRepoPop();
     $("#aboutMask").classList.add("hidden");
-    if (S.dlTimer) { clearTimeout(S.dlTimer); S.dlTimer = null; }
   }
 
   function renderUpdate(info) {
@@ -2305,6 +2336,7 @@
       $("#updateProgressWrap").classList.remove("hidden");
       $("#updateBar").style.width = "0%";
       $("#updateProgressText").textContent = "连接下载地址…";
+      S.dlActive = true;
       pollDownload();
     }).catch(function (err) {
       if (btn) { btn.disabled = false; btn.textContent = "下载并升级"; }
@@ -2313,7 +2345,9 @@
   }
 
   function pollDownload() {
-    if (S.dlTimer) clearTimeout(S.dlTimer);
+    if (S.dlPolling) return;
+    if (S.dlTimer) { clearTimeout(S.dlTimer); S.dlTimer = null; }
+    S.dlPolling = true;
     api("GET", "/api/update/progress").then(function (st) {
       var bar = $("#updateBar");
       var txt = $("#updateProgressText");
@@ -2324,6 +2358,7 @@
           (st.total ? "（" + fmtBytes(st.received) + " / " + fmtBytes(st.total) + "）" : "");
         S.dlTimer = setTimeout(pollDownload, 300);
       } else if (st.state === "done") {
+        S.dlActive = false;
         bar.style.width = "100%";
         if (st.self_update) {
           txt.textContent = "下载完成，正在替换程序并重启…";
@@ -2332,6 +2367,7 @@
           txt.textContent = "已下载： " + st.path + "（网页版不能自动替换，请手动使用）";
         }
       } else if (st.state === "error") {
+        S.dlActive = false;
         txt.textContent = "下载失败：" + (st.error || "未知错误");
         var btn = $("#btnDownloadUpdate");
         if (btn) { btn.disabled = false; btn.textContent = "重试下载"; }
@@ -2342,6 +2378,8 @@
     }).catch(function () {
       var txt = $("#updateProgressText");
       if (txt) txt.textContent = "取不到下载进度（程序可能正在重启）";
+    }).then(function () {
+      S.dlPolling = false;
     });
   }
 
@@ -2378,7 +2416,14 @@
     var input = $("#input");
     input.addEventListener("input", function () { autoResize(); updateAtPopup(); });
     input.addEventListener("click", function () { updateAtPopup(); });
-    input.addEventListener("blur", function () { setTimeout(closeAt, 120); });
+    input.addEventListener("blur", function () {
+      if (atBlurTimer) clearTimeout(atBlurTimer);
+      atBlurTimer = setTimeout(function () {
+        atBlurTimer = null;
+        // 点“@”按钮时刚切走的焦点会马上被 .focus() 收回，这种情况不能关闭候选框。
+        if (document.activeElement !== input) closeAt();
+      }, 120);
+    });
     input.addEventListener("keydown", function (e) {
       if (e.isComposing || e.keyCode === 229) return;
       if (atState.open) {
@@ -2392,6 +2437,7 @@
 
     $("#btnSend").addEventListener("click", sendMessage);
     $("#btnAt").addEventListener("click", function () {
+      if (atBlurTimer) { clearTimeout(atBlurTimer); atBlurTimer = null; }
       var ta = $("#input");
       var pos = ta.selectionStart || ta.value.length;
       ta.value = ta.value.slice(0, pos) + "@" + ta.value.slice(pos);

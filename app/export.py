@@ -7,7 +7,7 @@ from . import usage
 from .debate import PHASE_NAME
 
 
-def build_markdown(session):
+def build_markdown(session, unit=None):
     msgs = session.get("messages") or []
     # 标题优先用会话名（重命名后导出应与列表一致），没有再退回辩题
     topic = session.get("title") or session.get("topic") or "未命名辩论"
@@ -17,7 +17,7 @@ def build_markdown(session):
         session.get("rounds", 1), session.get("max_chars", 150),
         "AI 主持" if session.get("ai_host") else "程序规则",
     ))
-    totals = usage.summarize_messages(msgs)
+    totals = usage.summarize_messages(msgs, unit or usage.DEFAULT_UNIT)
     if totals["calls"]:
         cost_txt = ""
         if totals["cost"] is not None:

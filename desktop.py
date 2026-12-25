@@ -27,6 +27,8 @@ import time
 
 APP_TITLE = "多AI辩论"
 _temp_profiles = []
+_instance_mutex = None
+_instance_lock_file = None
 
 
 def _cleanup_profiles():
@@ -130,6 +132,64 @@ def message_box(text, title=APP_TITLE, error=True):
         except Exception:
             pass
     print("%s: %s" % (title, text), file=sys.stderr)
+
+
+def _instance_key():
+    """同一数据目录才算同一个实例（不同数据目录/测试实例可并行）。"""
+    import hashlib
+
+    base = os.environ.get("DEBATE_DATA_DIR") or os.environ.get("APPDATA") or os.path.expanduser("~")
+    return hashlib.sha1(str(base).encode("utf-8", "ignore")).hexdigest()[:16]
+
+
+def acquire_single_instance():
+    """拿本机单实例锁；已有实例返回 False。
+
+    两个桌面实例会各自把整份 sessions/settings 写回同一个数据目录（后写覆盖先写），
+    还会互相清理对方刚下载的更新包，所以正常 GUI 启动前必须先拿到这把锁。
+    """
+    global _instance_mutex, _instance_lock_file
+    key = _instance_key()
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+            kernel32.CreateMutexW.restype = ctypes.c_void_p
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle.restype = ctypes.c_int
+            handle = kernel32.CreateMutexW(None, False, "Local\\MultiAIDebate-GUI-%s" % key)
+            if not handle:
+                return True  # 创建不了锁时不拦用户启动
+            if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+                kernel32.CloseHandle(handle)
+                try:
+                    hwnd = ctypes.windll.user32.FindWindowW(None, APP_TITLE)
+                    if hwnd:
+                        ctypes.windll.user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                        ctypes.windll.user32.SetForegroundWindow(hwnd)
+                except Exception:
+                    pass
+                return False
+            _instance_mutex = handle  # 进程存活期间必须保住句柄，退出时系统自动释放
+            return True
+        except Exception:
+            return True
+    try:
+        import fcntl
+
+        path = os.path.join(tempfile.gettempdir(), "MultiAIDebate-gui-%s.lock" % key)
+        fh = open(path, "a+")
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            fh.close()
+            return False
+        _instance_lock_file = fh
+        return True
+    except Exception:
+        return True
 
 
 def start_backend(app, port):
@@ -281,6 +341,11 @@ def main():
     if "--uninstall" in argv:
         # 控制面板 / 360 软件管家的 UninstallString 走这里：
         # 确认 → 生成并启动清理脚本 → 本进程退出，由脚本删掉 exe/快捷方式/注册表
+        if sys.platform == "win32" and not getattr(sys, "frozen", False):
+            # 源码运行时 sys.executable 是 python.exe；不拦住会把 Python 当程序删掉。
+            print("拒绝卸载：--uninstall 只支持打包后的 MultiAIDebate.exe，源码运行不会删除 Python。",
+                  file=sys.stderr)
+            return 1
         from app import uninstall
 
         return uninstall.run_cli(argv)
@@ -293,6 +358,11 @@ def main():
 
     if "--selftest" in argv:
         return run_selftest()
+
+    # 正常 GUI 启动：已有桌面实例时不再起第二个（避免数据互相覆盖/更新包互删）
+    if not acquire_single_instance():
+        message_box("「多AI辩论」已经在运行，请切换到已打开的窗口。", title=APP_TITLE, error=False)
+        return 0
 
     try:
         import webview  # pywebview

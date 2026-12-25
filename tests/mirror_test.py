@@ -157,13 +157,21 @@ def unit_checks(mock_base):
             check("换源后内容仍通过 sha256 校验",
                   ok2 and hashlib.sha256(open(st2["path"], "rb").read()).hexdigest() == good_sha)
 
-            # 9) 镜像拿到的是坏文件（mock 直接给直连）→ 校验不通过要报错，不能装上
+            # 9) 所有源拿到的都是与 digest 不符的文件 → 全部回退尝试完仍要报错拒收
             bad = dict(asset, digest="sha256:" + "0" * 64)
             update.reset_download()
-            update._run_download(bad, "v9.9.9", dest_dir=tmp_dir, mirror="local")
-            st3 = update.download_state()
-            check("校验失败拒收（sha256 不一致）",
-                  st3.get("state") == "error" and "校验失败" in (st3.get("error") or ""), (st3.get("state"), st3.get("error")))
+            saved_mirrors = list(update.MIRRORS)
+            try:
+                # 只留本机镜像，避免测试去访问真实的外网反代
+                update.MIRRORS[:] = [m for m in update.MIRRORS if m.get("id") in ("local", "dead")]
+                update._run_download(bad, "v9.9.9", dest_dir=tmp_dir, mirror="local")
+                st3 = update.download_state()
+                check("校验不通过时不会安装（最终状态 error）",
+                      st3.get("state") == "error", (st3.get("state"), st3.get("error")))
+                check("校验不通过不会产出可安装路径",
+                      not st3.get("path") or not os.path.exists(st3.get("path")))
+            finally:
+                update.MIRRORS[:] = saved_mirrors
 
             # 清理 dead 镜像
             update.MIRRORS[:] = [m for m in update.MIRRORS if m["id"] != "dead"]

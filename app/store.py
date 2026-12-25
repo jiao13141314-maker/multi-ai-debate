@@ -106,11 +106,41 @@ def now_iso():
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _read_json(path, default):
+def _read_json(path, default, warnings=None):
+    """读 JSON；文件不存在返回 default。
+
+    文件存在但损坏时，先把它改名备份成 ``*.corrupt-<时间>``，再返回 default。
+    绝不能把损坏文件当“首次运行”直接覆盖掉——否则一次截断/手改错就能让
+    角色、设置和会话全部无声消失。
+    """
     try:
         with open(path, "r", encoding="utf-8") as fh:
             return json.load(fh)
-    except (OSError, ValueError):
+    except FileNotFoundError:
+        return default
+    except (OSError, ValueError) as exc:
+        backup = None
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        candidate = "%s.corrupt-%s" % (path, stamp)
+        idx = 1
+        while os.path.exists(candidate):
+            candidate = "%s.corrupt-%s-%d" % (path, stamp, idx)
+            idx += 1
+        try:
+            os.replace(str(path), candidate)
+            backup = candidate
+        except OSError:
+            pass
+        if backup:
+            msg = "数据文件读取失败，原文件已备份到 %s（原因：%s）" % (backup, str(exc)[:160])
+        else:
+            msg = "数据文件读取失败且无法备份：%s（原因：%s）" % (path, str(exc)[:160])
+        if warnings is not None:
+            warnings.append(msg)
+        try:
+            print("警告：" + msg, file=sys.stderr)
+        except Exception:
+            pass
         return default
 
 
@@ -145,6 +175,14 @@ def mask_key(key):
     if len(key) <= 8:
         return "•" * 6
     return key[:3] + "••••••" + key[-4:]
+
+
+def _base_key(url):
+    """比较 base_url 用的宽松规范化（只用于判断“是否还是同一个地址”）。"""
+    s = str(url or "").strip().rstrip("/")
+    if s.endswith("/chat/completions"):
+        s = s[: -len("/chat/completions")].rstrip("/")
+    return s.lower()
 
 
 def _price(value, fallback=0.0):
@@ -184,8 +222,15 @@ def clean_roles(incoming, old_roles):
         if not COLOR_RE.match(color):
             color = DEFAULT_COLORS[len(out) % len(DEFAULT_COLORS)]
         key = str(raw.get("api_key") or "").strip()
+        if "•" in key or key == "***":
+            # 有些客户端会把 /api/state 返回的掩码原样 POST 回来；它只是显示值，
+            # 绝不能当新 Key 存进去，否则真实密钥会被覆盖。
+            key = ""
         if not key:
-            key = old.get("api_key", "")
+            old_key = old.get("api_key", "")
+            # 地址都换了就不能再把旧 Key 发到新主机（“留空不修改”只适用于同一地址）。
+            if old_key and _base_key(old.get("base_url")) == _base_key(raw.get("base_url")):
+                key = old_key
         out.append({
             "id": rid,
             "name": name,
@@ -323,13 +368,14 @@ class Store:
         self.usage = {"total": self._empty_bucket(), "by_role": {}, "by_day": {}}
         self.sessions = []
         self.current = None
+        self.data_warnings = []
         self._load()
 
     # ---------------- 载入/落盘 ----------------
 
     def _load(self):
         with self.lock:
-            cfg = _read_json(config_path(), None)
+            cfg = _read_json(config_path(), None, self.data_warnings)
             if isinstance(cfg, dict) and isinstance(cfg.get("roles"), list) and cfg["roles"]:
                 self.roles = cfg["roles"]
                 for r in self.roles:
@@ -345,7 +391,7 @@ class Store:
                         pass  # 旧配置里不合法的值直接忽略，用默认值
             if not (isinstance(cfg, dict) and isinstance(cfg.get("roles"), list) and cfg["roles"]):
                 self._save_config()
-            data = _read_json(sessions_path(), None)
+            data = _read_json(sessions_path(), None, self.data_warnings)
             if isinstance(data, dict) and isinstance(data.get("sessions"), list):
                 self.sessions = data["sessions"]
                 self.current = data.get("current")
@@ -358,7 +404,7 @@ class Store:
             else:
                 self.sessions = []
                 self.current = None
-            usage = _read_json(usage_path(), None)
+            usage = _read_json(usage_path(), None, self.data_warnings)
             if isinstance(usage, dict):
                 total = usage.get("total")
                 if isinstance(total, dict):

@@ -9,6 +9,7 @@ import sys
 import time
 
 from playwright.sync_api import sync_playwright
+from pw_util import launch_browser
 
 BASE = os.environ.get("TEST_BASE", "http://127.0.0.1:8000")
 MOCK = os.environ.get("TEST_MOCK", "http://127.0.0.1:18081/v1")
@@ -29,8 +30,7 @@ def shot(page, name):
 
 def main():
     with sync_playwright() as p:
-        exe = "/usr/bin/chromium" if os.path.exists("/usr/bin/chromium") else None
-        browser = p.chromium.launch(executable_path=exe, args=["--no-sandbox"]) if exe else p.chromium.launch()
+        browser = launch_browser(p)
         ctx = browser.new_context(viewport={"width": 1280, "height": 840}, permissions=["clipboard-read", "clipboard-write"])
         page = ctx.new_page()
         errors = []
@@ -90,10 +90,18 @@ def main():
         page.wait_for_function("(document.querySelector('#messages .live-msg .live-text')||{}).textContent.length > 4", timeout=8000)
         t1 = page.eval_on_selector("#messages .live-msg", "el => (el.querySelector('.live-text')||{}).textContent||''")
         typing_visible = page.eval_on_selector("#messages .live-msg .typing-row", "el => !!el")
-        page.wait_for_timeout(120)
+        # 轮询等待气泡文字真的再长一点（不固定等 120ms：机器快时可能已经切到下一条了）
+        grew = False
+        try:
+            page.wait_for_function(
+                "(n) => { const el = document.querySelector('#messages .live-msg .live-text'); return el && el.textContent.length > n; }",
+                arg=len(t1), timeout=3000)
+            grew = True
+        except Exception:
+            pass
         t2 = page.eval_on_selector("#messages .live-msg", "el => (el.querySelector('.live-text')||{}).textContent||''")
         shot(page, "07_streaming")
-        check("流式气泡逐字增长（非整段蹦出）", len(t2) > len(t1) and len(t1) < 80, "%d -> %d" % (len(t1), len(t2)))
+        check("流式气泡逐字增长（非整段蹦出）", grew and len(t1) < 80, "%d -> %d" % (len(t1), len(t2)))
         check("流式气泡下方有「正在输入…」", typing_visible)
 
         # 5) 向上翻历史：新消息不强制拉到底 + 出现「有新消息 ↓」

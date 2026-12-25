@@ -10,6 +10,7 @@ import time
 
 import requests
 from playwright.sync_api import sync_playwright
+from pw_util import launch_browser
 
 BASE = os.environ.get("TEST_BASE", "http://127.0.0.1:8000")
 MOCK = os.environ.get("MOCK_BASE", "http://127.0.0.1:18081/v1")
@@ -125,9 +126,12 @@ def api_tests():
     check("轮到在线接入角色时会话进入 waiting", s["status"] == "waiting" and aw.get("role_id") == prompt_rid,
           (s["status"], aw.get("name")))
     prompt = aw.get("prompt") or ""
-    check("待粘贴提示词含角色设定/辩题/此前发言/本轮任务",
-          all(k in prompt for k in ("在线接入能不能用", "【此前的发言记录】", "【这一轮你的任务】", "只输出你的发言正文")),
-          prompt[:80].replace("\n", " "))
+    prev_ai_texts = [m.get("text", "") for m in s["messages"] if m.get("type") == "ai"]
+    check("在线接入第一轮立论提示词含辩题/任务且不泄漏前文",
+          all(k in prompt for k in ("在线接入能不能用", "【这一轮你的任务】", "只输出你的发言正文"))
+          and "【此前的发言记录】" not in prompt
+          and not any(len(t) >= 12 and t[:12] in prompt for t in prev_ai_texts),
+          prompt[:120].replace("\n", " "))
     bad = requests.post(BASE + "/api/sessions/%s/inject" % sid, json={"text": ""})
     check("空回答被拒绝（400）", bad.status_code == 400, bad.text[:60])
     ok = requests.post(BASE + "/api/sessions/%s/inject" % sid, json={"text": "第一段被质疑了，我接受并修改：把在线接入作为兜底。"})
@@ -135,16 +139,21 @@ def api_tests():
 
     # 第二轮会遇到 cross / rebuttal 的手动步骤，逐次提交直到结束
     guard = 0
+    later_has_history = False
     while guard < 8:
         guard += 1
         s = wait_status(sid, ("waiting", "finished"), 60)
         if s["status"] == "finished":
             break
+        aw2 = s.get("awaiting") or {}
+        if aw2.get("phase") != "opening" and "【此前的发言记录】" in (aw2.get("prompt") or ""):
+            later_has_history = True
         requests.post(BASE + "/api/sessions/%s/inject" % sid, json={"text": "质疑 #3（提议者）：你的方案在小团队里成本更高，怎么解释？"})
     ai = [m for m in s["messages"] if m["type"] == "ai"]
     manual = [m for m in ai if m.get("manual")]
     check("手动粘贴的发言全部落成 AI 消息并跑完", s["status"] == "finished" and len(manual) >= 3, (s["status"], len(manual)))
     check("手动消息带 manual 标记且无用量", all(m.get("manual") and not m.get("usage") for m in manual), len(manual))
+    check("在线接入后续阶段的提示词才带此前发言记录", later_has_history)
 
     # waiting 时停止 → 回滚并暂停；继续 → 重新进入等待
     r = requests.post(BASE + "/api/sessions", json={"topic": "等待中停止", "rounds": 1, "max_chars": 60})
@@ -171,7 +180,7 @@ def api_tests():
 def ui_tests(png):
     errors = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path="/usr/bin/chromium", args=["--no-sandbox"])
+        browser = launch_browser(p)
         ctx = browser.new_context(viewport={"width": 1320, "height": 880})
         page = ctx.new_page()
         page.on("pageerror", lambda e: errors.append(str(e)))
