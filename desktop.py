@@ -44,6 +44,17 @@ def _cleanup_profiles():
 atexit.register(_cleanup_profiles)
 
 
+def make_stdio_safe():
+    """控制台编码不是 UTF-8 时（例如英文 Windows 的 cp1252），中文 print 会抛
+    UnicodeEncodeError；把错误策略改成 replace，宁可打问号也不能崩。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            if stream is not None:
+                stream.reconfigure(errors="replace")
+        except Exception:
+            pass
+
+
 def free_port():
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.bind(("127.0.0.1", 0))
@@ -246,6 +257,7 @@ def _hold_webview_fallback(url, server, exc):
 
 
 def main():
+    make_stdio_safe()
     argv = sys.argv[1:]
     base = resource_base()
     project_root = base if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
