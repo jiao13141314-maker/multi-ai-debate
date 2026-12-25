@@ -65,7 +65,9 @@ def is_workbuddy_ck(base_url):
 def extra_headers(base_url, api_key):
     """个别服务商需要额外请求头：WorkBuddy 官方网关要 X-API-Key（+ X-Product: CLI）。"""
     key = (api_key or "").strip()
-    if key and is_workbuddy_ck(base_url):
+    # 只有 API 管理里签发的 ck_ 访问密钥需要 X-API-Key；WorkBuddy 登录 accessToken
+    # 走纯 Bearer，再带 X-API-Key 会被网关拒绝（404/401）。
+    if key.startswith("ck_") and is_workbuddy_ck(base_url):
         return {"X-API-Key": key, "X-Product": "CLI"}
     return {}
 
@@ -139,6 +141,10 @@ def _build(base_url, api_key, model, messages, max_tokens, temperature, stream):
         "max_tokens": max_tokens,
         "stream": bool(stream),
     }
+    # 智谱 GLM-4.5/4.7 Flash 等默认会先输出很长的 reasoning_content；本程序只消费
+    # content，且 max_tokens 有限，不关思考时会“只有思考、没有正文”。显式关闭。
+    if "bigmodel.cn" in (base_url or "").lower() and model.strip().startswith("glm-"):
+        payload["thinking"] = {"type": "disabled"}
     if stream:
         # 让接口在流式最后一片返回 token 用量；不支持该字段的中转会在 stream_chat 里自动降级重试
         payload["stream_options"] = {"include_usage": True}
@@ -337,13 +343,14 @@ def check_connection(base_url, api_key, model, timeout=(8, 30)):
     """最小请求试连；返回 (ok, category, detail, latency_ms)。detail 已抹掉密钥。"""
     started = time.time()
     try:
-        chat_once(
+        # 用真正的流式路径试连：① 辩论实际走的就是 stream_chat；② WorkBuddy
+        # 网关不支持非流式请求；③ 推理模型要留足 token 才会产出可见 content。
+        for _chunk in stream_chat(
             base_url, api_key, model,
             [{"role": "user", "content": "ping，请只回复 ok"}],
-            # 推理模型会先把 token 花在 reasoning_content 上；给 8 个 token 时
-            # content 还是空的，会被误判成“空响应/未连接”。给足一个很小的回答预算。
-            max_tokens=256, temperature=0, timeout=timeout,
-        )
+            max_tokens=256, temperature=0, timeout=timeout, max_retries=0,
+        ):
+            pass
         return True, "", "", int((time.time() - started) * 1000)
     except LLMError as exc:
         return False, exc.category, scrub(exc.message, api_key), int((time.time() - started) * 1000)

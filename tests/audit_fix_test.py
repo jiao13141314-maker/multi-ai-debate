@@ -61,6 +61,15 @@ def test_llm_reasoning():
     check("reasoning_content 不会被当成可见正文", llm._extract_text(data) == "")
     check("正常 content 仍能取出",
           llm._extract_text({"choices": [{"delta": {"content": "正文"}}]}) == "正文")
+    wb = "https://copilot.tencent.com/v2"
+    check("WorkBuddy 登录令牌只走 Bearer，不硬带 ck_ 请求头",
+          llm.extra_headers(wb, "eyJhbGciOi-not-a-ck-token") == {})
+    check("WorkBuddy ck_ 访问密钥仍带 X-API-Key/X-Product",
+          llm.extra_headers(wb, "ck_test-key") == {"X-API-Key": "ck_test-key", "X-Product": "CLI"})
+    _u, _h, zp_payload = llm._build("https://open.bigmodel.cn/api/paas/v4", "k", "glm-4.5-flash",
+                                    [{"role": "user", "content": "hi"}], 256, 0, True)
+    check("智谱 GLM 请求显式关闭思考，避免只有 reasoning 没有正文",
+          zp_payload.get("thinking") == {"type": "disabled"})
 
 
 class _PingHandler(BaseHTTPRequestHandler):
@@ -72,7 +81,7 @@ class _PingHandler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
         except Exception:
             body = {}
-        enough = int(body.get("max_tokens") or 0) > 32
+        enough = int(body.get("max_tokens") or 0) > 32 and bool(body.get("stream"))
         msg = {"role": "assistant", "content": "ok" if enough else "",
                "finish_reason": "stop" if enough else "length"}
         if not enough:
