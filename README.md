@@ -155,7 +155,7 @@ python app/server.py --host 0.0.0.0 --port 8000 --token 你的口令
 
 ## 版本检测、在线升级与卸载
 
-**版本从哪来**：`app/version.py` 里的 `VERSION`（唯一来源，界面、安装器、卸载登记、打包脚本都读它）与 `UPDATE_REPO`（默认 `jiao13141314-maker/multi-ai-debate-app`）。更新检查读 GitHub 的 `releases/latest`，升级包取 Release 附件 `MultiAIDebate.exe`。
+**版本从哪来**：`app/version.py` 里的 `VERSION`（唯一来源，界面、安装器、卸载登记、打包脚本都读它）与 `UPDATE_REPO`（默认 `jiao13141314-maker/multi-ai-debate`）。更新检查读 GitHub 的 `releases/latest`，升级包取 Release 附件 `MultiAIDebate.exe`。
 
 **界面上怎么用**：顶栏右上角有版本号按钮（如 `v1.2.0`），点开是「关于与更新」：
 
