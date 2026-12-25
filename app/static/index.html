@@ -184,9 +184,20 @@
         <button class="btn" id="btnCheckUpdate">检查更新</button>
       </div>
       <div class="about-source">
-        <span class="about-source-label">更新源</span>
-        <input id="repoInput" maxlength="100" placeholder="owner/repo，例如 someone/multi-ai-debate">
-        <button class="btn small" id="btnSaveRepo">保存</button>
+        <div class="about-source-row">
+          <span class="about-source-label">更新源</span>
+          <input id="repoInput" maxlength="100" placeholder="点右侧「选更新源」挑一个，或直接填 owner/repo">
+          <button class="prov-btn" id="btnRepoPick" type="button" title="从更新源列表里选，或添加自己的更新源">选更新源 ▾</button>
+          <button class="btn small" id="btnSaveRepo" type="button">保存</button>
+        </div>
+        <div class="repo-row2">
+          <label class="repo-auto" title="勾上后：每次检查/下载都并发测速所有源，用最快的那个；它不可用时自动换下一个">
+            <input type="checkbox" id="autoSource"> 自动选最快的源
+          </label>
+          <button class="btn small" id="btnProbeSources" type="button" title="给每个更新源测一次速度，看哪个快">测速</button>
+          <span class="repo-hint" id="repoHint"></span>
+        </div>
+        <div class="repo-probe hidden" id="repoProbe"></div>
       </div>
       <div class="update-result" id="updateResult">
         <div class="update-line" id="updateLine">点右上角「检查更新」查看有没有新版本。</div>

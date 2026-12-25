@@ -21,7 +21,7 @@ multi-ai-debate/
 ├── desktop.py           Windows 程序版入口：内置 uvicorn + pywebview 原生窗口
 ├── build/windows/       app.spec（PyInstaller）、build_windows.bat（打包+调起安装向导）、install_windows.bat（只装/换目录）、installer_gui.py（图形安装向导）、register_app.ps1（写卸载登记）、create_shortcuts.ps1、app.ico
 ├── .github/workflows/   build-windows.yml（推 tag 或手动触发，在 Windows runner 上出 exe）
-├── tests/               mock_llm.py（假 OpenAI 服务，含流式 usage 与余额接口）、api_test.py、ui_test.py、ui_extra_test.py、fix_test.py、usage_ui_test.py、look_test.py、perf_test.py、installer_test.py、update_test.py、providers_test.py、mock_github.py、shots/
+├── tests/               mock_llm.py（假 OpenAI 服务，含流式 usage 与余额接口）、api_test.py、ui_test.py、ui_extra_test.py、fix_test.py、usage_ui_test.py、look_test.py、perf_test.py、installer_test.py、update_test.py、providers_test.py、update_sources_test.py、mock_github.py、shots/
 ├── requirements.txt     网页版依赖
 └── requirements-win.txt 程序版额外依赖（pywebview、pyinstaller）
 ```
@@ -163,16 +163,18 @@ python app/server.py --host 0.0.0.0 --port 8000 --token 你的口令
 
 **版本从哪来**：`app/version.py` 里的 `VERSION`（唯一来源，界面、安装器、卸载登记、打包脚本都读它）与 `UPDATE_REPO`（默认 `jiao13141314-maker/multi-ai-debate`）。更新检查读 GitHub 的 `releases/latest`，升级包取 Release 附件 `MultiAIDebate.exe`。
 
-**界面上怎么用**：顶栏右上角有版本号按钮（如 `v1.3.0`），点开是「关于与更新」：
+**界面上怎么用**：顶栏右上角有版本号按钮（如 `v1.4.0`），点开是「关于与更新」：
 
 - 启动后静默查一次（服务端缓存 5 分钟），有新版本时版本号右上角亮红点，并弹一条不会打断操作的提示；
 - 弹窗里可点「检查更新」（`?force=1` 绕过缓存），会列出新版本号、发布时间、更新说明与附件；
 - **安装版（打包后的 exe）**：点「下载并升级」→ 后台下载 + sha256 校验 → 生成临时 PowerShell 脚本，等本进程退出后覆盖 `MultiAIDebate.exe` 并自动重启；
 - **网页版/源码运行**：不能替换正在运行的程序，按钮变成「下载新版」，直接打开 Release 附件或发布页；
-- 「更新源」可改成自己的 fork：填 `owner/repo`（也接受完整 GitHub URL），保存即生效；非法格式会 400 并提示。
+- **更新源可自选、可加多个自己的源**（像 API 地址那样）：输入框右侧「选更新源 ▾」弹出可搜索面板，列出「内置源（官方默认仓库）」与「我的源（自己加的）」；面板上方搜索框里粘贴 `owner/repo` 或 GitHub 链接会直接出现「＋ 添加并使用」，点一下加入「我的源」并切换过去；每个自定义源右侧有 × 可移除（移除的正好是当前选中源时自动回落到官方源）；末项「手动填写…」仍可直接手填 + 点「保存」。设置存在 `settings.update_sources`（最多 10 个）与 `settings.update_repo`（当前选中）。
+- **自动选最快的源**（`settings.update_auto`，默认开）：「自动选最快的源」勾上后，每次检查更新/下载都会把候选源（当前选中 + 我的源）并发测速，取「能拿到版本且最快」的那个；它挂了会自动换下一个可用的源；只有 1 个源时等价于原来的行为。全部源都不可用时把每个源的失败原因合并提示。检查结果那一行会标注「来源 owner/repo（自动选最快 N ms，共测 N 个源）」。
+- **测速**：点「测速」调 `POST /api/update/probe`，把每个源的连通状态、耗时（毫秒）、最新版本号或错误列出来，并标出「最快」；没有开启自动选源时会额外提示仍只用当前选中的源。
 - 任何失败（断网、仓库没发版、接口限流、没有 exe 附件、校验不过）都只给中文原因，不会假装升级成功。
 
-接口：`GET /api/version`、`GET /api/update/check?force=1`、`POST /api/update/download`（服务端自己再从 GitHub 取附件地址，不接受前端传 URL）、`GET /api/update/progress`、`POST /api/update/apply`。下载状态在内存里，同一时刻只允许一个下载。
+接口：`GET /api/version`（含 `default_repo` / `selected` / `sources` / `auto`）、`GET /api/update/sources`、`POST /api/update/probe`、`GET /api/update/check?force=1`、`POST /api/update/download`（服务端自己再从 GitHub 取附件地址，不接受前端传 URL；自动模式下由服务端决定用哪个源）、`GET /api/update/progress`、`POST /api/update/apply`。下载状态在内存里，同一时刻只允许一个下载。
 
 **卸载（控制面板 / 360 软件管家可识别）**：
 
@@ -223,12 +225,15 @@ python tests/update_test.py
 # 12) 常用服务商预设与 WorkBuddy 接入（40 项：预设接口结构、读取模型列表/复用已存密钥/错误分支、本机扫描、界面面板分组·搜索·回填·建议模型·读取模型·Esc 与点击外关闭、深色截图）
 TEST_BASE=http://127.0.0.1:8000 MOCK_BASE=http://127.0.0.1:18081/v1 python tests/providers_test.py
 
-# 13) 桌面壳验证：自检内置后端 + Linux 下用虚拟显示器跑真实窗口并截图
+# 13) 更新源多选 / 自动选最快 / 测速（53 项，自带假 GitHub 与程序实例；含 slow 慢源验证真的挑最快的、坏源回退、全部失败合并报错、下载也走最快源、界面选源/添加/删除/测速/开关自动）
+python tests/update_sources_test.py
+
+# 14) 桌面壳验证：自检内置后端 + Linux 下用虚拟显示器跑真实窗口并截图
 DEBATE_DATA_DIR=/tmp/debate_desktop python desktop.py --selftest
 xvfb-run -a -s "-screen 0 1400x900x24" python desktop.py   # 需 pywebview + Qt/GTK
 ```
 
-全部测试合计 402 项（接口 32 + 主界面 23 + 补充界面 14 + 修复回归 40 + 用量界面 16 + 外观与通道 64 + 性能 19 + 安装向导 56 + 版本/升级/卸载 98 + 服务商预设与 WorkBuddy 40），当前全部通过。`tests/installer_test.py` 自己会用 `xvfb-run` 重开虚拟显示器，不需要先起服务器。
+全部测试合计 455 项（接口 32 + 主界面 23 + 补充界面 14 + 修复回归 40 + 用量界面 16 + 外观与通道 64 + 性能 19 + 安装向导 56 + 版本/升级/卸载 98 + 服务商预设与 WorkBuddy 40 + 更新源多选与自动选源 53），当前全部通过。`tests/installer_test.py` 自己会用 `xvfb-run` 重开虚拟显示器，不需要先起服务器。
 
 桌面壳已实测（Linux/Xvfb，截图见 `tests/shots/desktop_window.png`）：`desktop.py` 起独立窗口、窗口内渲染同一份聊天界面、无地址栏与标签页、窗口 ID 可被 `xdotool` 找到、`--selftest` 返回 0；Windows 上同一路径改用 WebView2 渲染，未在本环境验证。
 

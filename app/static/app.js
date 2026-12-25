@@ -27,6 +27,8 @@
     hasNew: false,
     dlTimer: null,
     providers: null,
+    defaultRepo: "",
+    updateSources: null,
     token: localStorage.getItem("debate_token") || ""
   };
 
@@ -1915,6 +1917,276 @@
     el.className = "update-line" + (cls ? " " + cls : "");
   }
 
+  /* -------------------- 更新源：自选 / 添加自己的源 / 测速 -------------------- */
+
+  var repoPop = null;
+
+  function repoIsValid(v) {
+    return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(v || "").trim());
+  }
+
+  function normalizeRepo(v) {
+    var t = String(v || "").trim();
+    t = t.replace(/^https?:\/\/(www\.)?github\.com\//i, "").replace(/\/+$/, "");
+    if (/\.git$/i.test(t)) t = t.substring(0, t.length - 4);
+    return t;
+  }
+
+  function extraRepos() {
+    var list = (S.settings && S.settings.update_sources) || [];
+    return Array.isArray(list) ? list.slice() : [];
+  }
+
+  /** 参与本次检查/测速的源：当前选中的 + 我的源（与后端 _update_candidates 一致） */
+  function allRepoSources() {
+    var out = [];
+    var selected = ((S.settings && S.settings.update_repo) || "").trim();
+    [selected].concat(extraRepos()).forEach(function (r) {
+      r = normalizeRepo(r);
+      if (r && out.indexOf(r) < 0) out.push(r);
+    });
+    if (!out.length && S.defaultRepo) out.push(normalizeRepo(S.defaultRepo));
+    return out;
+  }
+
+  /** 列表里已经出现过的源（含内置默认源），用来判断要不要显示「添加并使用」 */
+  function knownRepoSources() {
+    var list = allRepoSources().slice();
+    var d = normalizeRepo(S.defaultRepo || "");
+    if (d && list.indexOf(d) < 0) list.push(d);
+    return list;
+  }
+
+  function closeRepoPop() {
+    if (repoPop) repoPop.classList.add("hidden");
+  }
+
+  function ensureRepoPop() {
+    if (repoPop) return repoPop;
+    repoPop = document.createElement("div");
+    repoPop.className = "prov-pop repo-pop hidden";
+    repoPop.id = "repoPop";
+    repoPop.innerHTML =
+      '<div class="prov-search-row"><input class="prov-search" placeholder="搜索更新源，或粘贴 owner/repo / GitHub 链接" spellcheck="false"></div>' +
+      '<div class="prov-list"></div>';
+    document.body.appendChild(repoPop);
+    repoPop.addEventListener("mousedown", function (e) { e.stopPropagation(); });
+    $(".prov-search", repoPop).addEventListener("input", renderRepoList);
+    $(".prov-search", repoPop).addEventListener("keydown", function (e) {
+      if (e.key === "Escape") { closeRepoPop(); return; }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        var first = $(".prov-item", repoPop);
+        if (first) pickRepoItem(first);
+      }
+    });
+    $(".prov-list", repoPop).addEventListener("click", function (e) {
+      var del = e.target.closest(".repo-del");
+      if (del) { removeRepoSource(del.getAttribute("data-repo") || ""); return; }
+      var item = e.target.closest(".prov-item");
+      if (item) pickRepoItem(item);
+    });
+    document.addEventListener("mousedown", function (e) {
+      if (!repoPop || repoPop.classList.contains("hidden")) return;
+      if (repoPop.contains(e.target)) return;
+      if (e.target.closest && e.target.closest("#btnRepoPick")) return;
+      closeRepoPop();
+    });
+    window.addEventListener("resize", function () { closeRepoPop(); });
+    document.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape") return;
+      if (!repoPop || repoPop.classList.contains("hidden")) return;
+      e.stopPropagation();
+      e.preventDefault();
+      closeRepoPop();
+    }, true);
+    return repoPop;
+  }
+
+  function renderRepoList() {
+    if (!repoPop) return;
+    var raw = ($(".prov-search", repoPop).value || "").trim();
+    var kw = raw.toLowerCase();
+    var maybe = normalizeRepo(raw);
+    var listEl = $(".prov-list", repoPop);
+    var selected = ((S.settings && S.settings.update_repo) || "").trim().toLowerCase();
+    var defaultRepo = normalizeRepo(S.defaultRepo || "");
+    var extra = extraRepos();
+    var existing = knownRepoSources();
+    var html = "";
+
+    if (maybe && repoIsValid(maybe) && existing.indexOf(maybe) < 0) {
+      html += '<div class="prov-group">添加自己的源</div>' +
+        '<div class="prov-item repo-add" data-add="1" data-repo="' + esc(maybe) + '">' +
+          '<div class="prov-item-name">＋ 添加并使用：' + esc(maybe) + '</div>' +
+          '<div class="prov-item-url">加进「我的更新源」，之后可随时切换；做镜像/备份源都行</div>' +
+        '</div>';
+    }
+
+    var builtin = [];
+    if (defaultRepo && (!kw || defaultRepo.toLowerCase().indexOf(kw) >= 0)) builtin.push(defaultRepo);
+    if (builtin.length) {
+      html += '<div class="prov-group">内置源</div>';
+      builtin.forEach(function (r) {
+        html += '<div class="prov-item' + (r.toLowerCase() === selected ? " active" : "") + '" data-repo="' + esc(r) + '">' +
+          '<div class="prov-item-name">' + esc(r) + ' <span class="prov-badge">官方默认</span></div>' +
+          '<div class="prov-item-url">GitHub Releases 官方发布仓库</div>' +
+        '</div>';
+      });
+    }
+
+    var mine = extra.filter(function (r) { return !kw || r.toLowerCase().indexOf(kw) >= 0; });
+    if (mine.length) {
+      html += '<div class="prov-group">我的源（' + extra.length + '）</div>';
+      mine.forEach(function (r) {
+        html += '<div class="prov-item repo-item' + (r.toLowerCase() === selected ? " active" : "") + '" data-repo="' + esc(r) + '">' +
+          '<div class="prov-item-main">' +
+            '<div class="prov-item-name">' + esc(r) + '</div>' +
+            '<div class="prov-item-url">自己添加的更新源</div>' +
+          '</div>' +
+          '<button type="button" class="repo-del" data-repo="' + esc(r) + '" title="从我的源里移除">×</button>' +
+        '</div>';
+      });
+    }
+
+    if (!html) html = '<div class="prov-empty">没有匹配的更新源；在上面粘贴 owner/repo 或 GitHub 链接即可添加。</div>';
+    html += '<div class="prov-group">自定义</div>' +
+      '<div class="prov-item prov-custom" data-custom="1">' +
+        '<div class="prov-item-name">手动填写…</div>' +
+        '<div class="prov-item-url">关掉列表，直接在输入框里填 owner/repo 再点「保存」</div>' +
+      '</div>';
+    listEl.innerHTML = html;
+  }
+
+  function openRepoPop() {
+    ensureRepoPop();
+    $(".prov-search", repoPop).value = "";
+    renderRepoList();
+    repoPop.classList.remove("hidden");
+    var btn = $("#btnRepoPick");
+    var rect = btn.getBoundingClientRect();
+    var width = Math.min(Math.max(rect.width + 120, 420), window.innerWidth - 16);
+    var left = Math.max(8, Math.min(rect.left - 40, window.innerWidth - width - 8));
+    repoPop.style.width = width + "px";
+    repoPop.style.left = left + "px";
+    repoPop.style.top = "0px";
+    var h = Math.min(repoPop.offsetHeight || 320, 360);
+    var below = window.innerHeight - rect.bottom - 12;
+    var top = below >= Math.min(h, 220) ? rect.bottom + 4 : Math.max(8, rect.top - h - 4);
+    repoPop.style.top = top + "px";
+    var si = $(".prov-search", repoPop);
+    setTimeout(function () { if (repoPop && !repoPop.classList.contains("hidden")) si.focus(); }, 30);
+  }
+
+  function applySettingsLocal(res) {
+    if (res && res.settings) S.settings = res.settings;
+    $("#aboutRepo").textContent = (S.settings.update_repo || "未设置");
+    $("#repoInput").value = S.settings.update_repo || "";
+    var auto = S.settings.update_auto !== false;
+    if ($("#autoSource")) $("#autoSource").checked = auto;
+  }
+
+  function afterRepoChange(msg) {
+    S.updateInfo = null;
+    S.hasNew = false;
+    updateChip();
+    refreshRepoSources();
+    checkUpdate(true);
+    if (msg) toast(msg);
+  }
+
+  function pickRepoItem(item) {
+    if (item.getAttribute("data-custom")) {
+      closeRepoPop();
+      var inp = $("#repoInput");
+      inp.focus();
+      if (inp.select) inp.select();
+      return;
+    }
+    var repo = normalizeRepo(item.getAttribute("data-repo") || "");
+    if (!repo) { closeRepoPop(); return; }
+    closeRepoPop();
+    var list = extraRepos();
+    var isAdd = item.getAttribute("data-add") === "1";
+    var payload = { update_repo: repo };
+    if (isAdd && list.indexOf(repo) < 0) payload.update_sources = list.concat([repo]);
+    api("POST", "/api/settings", payload).then(function (res) {
+      applySettingsLocal(res);
+      afterRepoChange(isAdd ? ("已添加并选用更新源：" + repo) : ("已切换更新源：" + repo));
+    }).catch(function (err) { toast((err && err.message) || "保存失败"); });
+  }
+
+  function removeRepoSource(repo) {
+    var list = extraRepos().filter(function (r) { return r !== repo; });
+    var payload = { update_sources: list };
+    var selected = ((S.settings && S.settings.update_repo) || "").trim();
+    if (selected === repo) payload.update_repo = S.defaultRepo || "";
+    api("POST", "/api/settings", payload).then(function (res) {
+      applySettingsLocal(res);
+      refreshRepoSources();
+      if (repoPop && !repoPop.classList.contains("hidden")) {
+        var cur = ($(".prov-search", repoPop).value || "");
+        renderRepoList();
+        if (cur !== undefined) $(".prov-search", repoPop).value = cur;
+      }
+      afterRepoChange("已移除更新源：" + repo);
+    }).catch(function (err) { toast((err && err.message) || "删除失败"); });
+  }
+
+  function refreshRepoSources() {
+    return api("GET", "/api/update/sources").then(function (res) {
+      S.updateSources = res;
+      if (res.default_repo) S.defaultRepo = res.default_repo;
+      if (res.selected && S.settings) S.settings.update_repo = res.selected;
+      if (res.extra && S.settings) S.settings.update_sources = res.extra;
+      if (S.settings && typeof res.auto === "boolean") S.settings.update_auto = res.auto;
+      var hint = $("#repoHint");
+      if (hint) {
+        var n = (res.sources || []).length;
+        hint.textContent = n > 1 ? ("共 " + n + " 个源" + (res.auto ? " · 自动选最快" : " · 只用选中的")) : (res.auto ? "已开自动选最快" : "");
+      }
+      if (repoPop && !repoPop.classList.contains("hidden")) renderRepoList();
+    }).catch(function () {});
+  }
+
+  function renderProbe(res) {
+    var box = $("#repoProbe");
+    var tried = (res && res.tried) || [];
+    if (!tried.length) { box.classList.add("hidden"); return; }
+    box.classList.remove("hidden");
+    box.innerHTML = tried.map(function (t, i) {
+      var ok = !!t.ok;
+      var right = ok ? (t.latest ? ("最新 " + esc(t.latest)) : "可连通，暂无发布") : esc(t.error || "不可用");
+      return '<div class="rp-row">' +
+        (i === 0 && ok ? '<span class="rp-best">最快</span>' : "") +
+        '<span class="rp-repo" title="' + esc(t.repo) + '">' + esc(t.repo) + '</span>' +
+        '<span class="rp-ms">' + esc(String(t.ms || 0)) + ' ms</span>' +
+        '<span class="' + (ok ? "rp-ok" : "rp-bad") + '">' + right + '</span>' +
+      '</div>';
+    }).join("") +
+      (res.auto ? "" : '<div class="rp-row"><span class="repo-hint">「自动选最快的源」没开：检查更新和下载仍只用当前选中的那一个。</span></div>');
+  }
+
+  function probeRepoSources() {
+    var btn = $("#btnProbeSources");
+    var box = $("#repoProbe");
+    btn.disabled = true;
+    btn.textContent = "测速中…";
+    box.classList.remove("hidden");
+    box.innerHTML = '<div class="rp-row"><span class="rp-repo">正在给 ' + allRepoSources().length + ' 个更新源并发测速…</span></div>';
+    api("POST", "/api/update/probe", {}).then(function (res) {
+      btn.disabled = false;
+      btn.textContent = "测速";
+      renderProbe(res);
+      refreshRepoSources();
+      toast(res.fastest ? ("测速完成，最快：" + res.fastest) : "测速完成");
+    }).catch(function (err) {
+      btn.disabled = false;
+      btn.textContent = "测速";
+      box.innerHTML = '<div class="rp-row rp-bad"><span class="rp-repo">测速失败：' + esc((err && err.message) || "未知错误") + '</span></div>';
+    });
+  }
+
   function openAbout() {
     S.aboutOpen = true;
     $("#aboutMask").classList.remove("hidden");
@@ -1923,11 +2195,26 @@
     var repo = (S.settings && S.settings.update_repo) || "";
     $("#repoInput").value = repo;
     $("#aboutRepo").textContent = repo || "未设置";
+    $("#autoSource").checked = !(S.settings && S.settings.update_auto === false);
+    $("#repoProbe").classList.add("hidden");
+    refreshRepoSources();
     if (S.updateInfo) renderUpdate(S.updateInfo);
+  }
+
+  /** 检查结果里带上「实际用的哪个源、多快」 */
+  function sourceSuffix(info) {
+    if (!info || !info.repo) return "";
+    var text = " · 来源 " + info.repo;
+    if (info.auto) {
+      text += "（自动选最快" + (info.source_ms ? " " + info.source_ms + " ms" : "") +
+        (info.tried && info.tried.length ? "，共测 " + info.tried.length + " 个源" : "") + "）";
+    }
+    return text;
   }
 
   function closeAbout() {
     S.aboutOpen = false;
+    closeRepoPop();
     $("#aboutMask").classList.add("hidden");
     if (S.dlTimer) { clearTimeout(S.dlTimer); S.dlTimer = null; }
   }
@@ -1949,18 +2236,18 @@
       return;
     }
     if (!info.latest) {
-      setUpdateLine("这个仓库还没有发布版本。", "warn");
+      setUpdateLine("这个仓库还没有发布版本。" + sourceSuffix(info), "warn");
       return;
     }
     if (!info.has_update) {
-      setUpdateLine("已是最新版本（v" + info.current + "） · 检查于 " + (info.checked_at || "—"), "ok");
+      setUpdateLine("已是最新版本（v" + info.current + "） · 检查于 " + (info.checked_at || "—") + sourceSuffix(info), "ok");
       actions.classList.remove("hidden");
       dl.classList.add("hidden");
       return;
     }
     var when = String(info.published_at || "").replace("T", " ").replace("Z", "");
     setUpdateLine("发现新版本 v" + String(info.latest).replace(/^v/i, "") + "（当前 v" + info.current + "）" +
-      (when ? " · 发布于 " + when : ""), "new");
+      (when ? " · 发布于 " + when : "") + sourceSuffix(info), "new");
     if (info.notes) {
       // 更新说明是 Markdown，去掉 # 标题符只保留可读文字
       notes.textContent = String(info.notes).replace(/^#{1,6}\s*/gm, "");
@@ -2063,18 +2350,16 @@
     }).catch(function () {});
   }
 
-  function saveRepo() {
-    var val = ($("#repoInput").value || "").trim();
+  function saveRepo(valOverride) {
+    var val = typeof valOverride === "string" ? valOverride : ($("#repoInput").value || "").trim();
     api("POST", "/api/settings", { update_repo: val }).then(function (res) {
-      S.settings = res.settings || S.settings;
-      $("#aboutRepo").textContent = (S.settings.update_repo || "未设置");
-      $("#repoInput").value = S.settings.update_repo || "";
-      toast("更新源已保存");
-      S.updateInfo = null;
-      S.hasNew = false;
-      updateChip();
-      checkUpdate(true);
-    }).catch(function (err) { toast((err && err.message) || "保存失败"); });
+      applySettingsLocal(res);
+      afterRepoChange("更新源已保存");
+      refreshRepoSources();
+    }).catch(function (err) {
+      toast((err && err.message) || "保存失败");
+      $("#repoInput").value = (S.settings && S.settings.update_repo) || "";
+    });
   }
 
   function openRelease() {
@@ -2222,6 +2507,23 @@
     $("#aboutMask").addEventListener("mousedown", function (e) { if (e.target === $("#aboutMask")) closeAbout(); });
     $("#btnCheckUpdate").addEventListener("click", function () { checkUpdate(false); });
     $("#btnSaveRepo").addEventListener("click", saveRepo);
+    $("#btnRepoPick").addEventListener("click", function (e) {
+      e.stopPropagation();
+      if (repoPop && !repoPop.classList.contains("hidden")) { closeRepoPop(); return; }
+      openRepoPop();
+    });
+    $("#btnProbeSources").addEventListener("click", probeRepoSources);
+    $("#autoSource").addEventListener("change", function (e) {
+      var on = !!e.target.checked;
+      api("POST", "/api/settings", { update_auto: on }).then(function (res) {
+        if (res && res.settings) S.settings = res.settings;
+        refreshRepoSources();
+        afterRepoChange(on ? "已开启：自动选最快的更新源" : "已关闭：只用当前选中的更新源");
+      }).catch(function (err) {
+        e.target.checked = !on;
+        toast((err && err.message) || "保存失败");
+      });
+    });
     $("#btnDownloadUpdate").addEventListener("click", startDownload);
     $("#btnOpenRelease").addEventListener("click", openRelease);
     $("#btnAppear").addEventListener("click", openAppear);

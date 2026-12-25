@@ -11,11 +11,13 @@
   missing       404，模拟仓库不存在
   ratelimited   403，模拟接口限流
   badhash       附件 digest 故意写错，用来测下载校验失败
+  slow          正常返回但故意慢 0.8 秒，用来测自动选最快源
 """
 
 import hashlib
 import os
 import sys
+import time
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
@@ -41,6 +43,8 @@ def latest(owner: str, repo: str, request: Request):
         return JSONResponse({"message": "Not Found"}, status_code=404)
     if key == "ratelimited":
         return JSONResponse({"message": "API rate limit exceeded"}, status_code=403)
+    if key == "slow":
+        time.sleep(0.8)  # 慢源：用来测「自动挑最快的源」
     tag = "v" + CURRENT if key == "uptodate" else VERSION
     base = str(request.base_url).rstrip("/")
     assets = []

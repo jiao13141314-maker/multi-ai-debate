@@ -139,24 +139,84 @@ def _update_repo():
     return (store.get_settings().get("update_repo") or appver.UPDATE_REPO).strip()
 
 
+def _update_auto():
+    return bool(store.get_settings().get("update_auto", True))
+
+
+def _update_extra_sources():
+    return list(store.get_settings().get("update_sources") or [])
+
+
+def _update_candidates():
+    """当前选中的源 + 自己加的多个源（去重）。"""
+    return update.repo_candidates(_update_repo(), _update_extra_sources())
+
+
+def _resolve_update(force=False):
+    """按设置决定：自动模式并发测速挑最快的源，否则只用当前选中的源。"""
+    cands = _update_candidates()
+    if _update_auto() and len(cands) > 1:
+        res = update.check_best(cands, force=force)
+    else:
+        res = update.check_latest(cands[0] if cands else _update_repo(), force=force)
+        res.setdefault("auto", False)
+        res.setdefault("source_ms", 0)
+        res.setdefault("tried", [])
+    return res
+
+
+def _source_payload():
+    return {
+        "selected": _update_repo(),
+        "sources": _update_candidates(),
+        "extra": _update_extra_sources(),
+        "default_repo": appver.UPDATE_REPO,
+        "auto": _update_auto(),
+    }
+
+
 @app.get("/api/version")
 def api_version():
     repo = _update_repo()
-    return {
+    out = {
         "version": appver.VERSION,
         "repo": repo,
         "self_update": update.can_self_update(),
         "frozen": update.is_frozen(),
         "release_page": appver.release_page(repo),
     }
+    out.update(_source_payload())
+    return out
+
+
+@app.get("/api/update/sources")
+def api_update_sources():
+    return _source_payload()
+
+
+@app.post("/api/update/probe")
+async def api_update_probe(request: Request):
+    """给所有更新源并发测速，返回每个源的状态与耗时（界面点「测速」用）。"""
+    try:
+        await read_json_object(request)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    cands = _update_candidates()
+    tried = update.probe_sources(cands)
+    out = _source_payload()
+    out["tried"] = tried
+    out["fastest"] = tried[0]["repo"] if tried else ""
+    return out
 
 
 @app.get("/api/update/check")
 def api_update_check(force: int = 0):
-    repo = _update_repo()
-    res = update.check_latest(repo, force=bool(force))
+    res = _resolve_update(force=bool(force))
     res["self_update"] = update.can_self_update()
-    res["release_page"] = appver.release_page(repo)
+    used = res.get("repo") or _update_repo()
+    res["release_page"] = appver.release_page(used)
+    res["auto"] = bool(res.get("auto"))
+    res["selected_repo"] = _update_repo()
     return res
 
 
@@ -166,8 +226,7 @@ async def api_update_download(request: Request):
         await read_json_object(request)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
-    repo = _update_repo()
-    info = update.check_latest(repo, force=True)
+    info = _resolve_update(force=True)
     if info.get("error"):
         return JSONResponse({"error": info["error"]}, status_code=400)
     if not info.get("has_update"):

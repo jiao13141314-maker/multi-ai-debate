@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
@@ -111,6 +112,105 @@ def pick_asset(assets):
         if low.endswith(".exe") and fallback is None:
             fallback = asset
     return fallback
+
+
+def repo_candidates(selected=None, extra=None):
+    """更新源候选列表：当前选中的源排第一，后面是自定义的多个源；去重、只留合法 owner/repo。"""
+    out = []
+    for item in [selected] + list(extra or []):
+        repo = normalize_repo(item)
+        if repo and repo not in out:
+            out.append(repo)
+    if not out:
+        repo = normalize_repo(ver.UPDATE_REPO)
+        if repo:
+            out.append(repo)
+    return out
+
+
+def _timed_check(repo, force=True, timeout=API_TIMEOUT):
+    """测一个源：返回 {repo, ok, ms, latest, has_update, error}，不抛异常。"""
+    t0 = time.time()
+    try:
+        info = check_latest(repo, force=force, timeout=timeout)
+    except Exception as exc:  # pragma: no cover - check_latest 内部已兜底
+        info = {"latest": "", "has_update": False, "error": _short(exc)}
+    return {
+        "repo": repo,
+        "ok": not info.get("error"),
+        "ms": int((time.time() - t0) * 1000),
+        "latest": info.get("latest") or "",
+        "has_update": bool(info.get("has_update")),
+        "error": info.get("error") or "",
+    }
+
+
+def probe_sources(repos, timeout=API_TIMEOUT):
+    """并发测速：每个源查一次 releases/latest，返回按「可用优先、耗时升序」排好的列表。"""
+    items = []
+    for r in repos or []:
+        nr = normalize_repo(r)
+        if nr and nr not in items:
+            items.append(nr)
+    if not items:
+        return []
+    with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
+        tried = list(pool.map(lambda r: _timed_check(r, force=True, timeout=timeout), items))
+    tried.sort(key=lambda x: (not x["ok"], x["ms"]))
+    return tried
+
+
+def check_best(repos, force=False):
+    """自动选源：并发问所有源，取「能拿到版本且最快」的那个，失败自动落到下一个。
+
+    返回结构与 check_latest 相同，另带 tried（每个源的测速结果）、source_ms、auto。
+    """
+    items = []
+    for r in repos or []:
+        nr = normalize_repo(r)
+        if nr and nr not in items:
+            items.append(nr)
+    if not items:
+        items = repo_candidates()
+    if len(items) == 1:
+        res = check_latest(items[0], force=force)
+        res["auto"] = False
+        res["source_ms"] = 0
+        res["tried"] = [{
+            "repo": items[0], "ok": not res.get("error"), "ms": 0,
+            "latest": res.get("latest") or "", "has_update": bool(res.get("has_update")),
+            "error": res.get("error") or "",
+        }]
+        return res
+
+    if force:
+        tried = probe_sources(items)
+    else:
+        with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
+            tried = list(pool.map(lambda r: _timed_check(r, force=False), items))
+        tried.sort(key=lambda x: (not x["ok"], x["ms"]))
+
+    with_latest = [t for t in tried if t["ok"] and t["latest"]]
+    reachable = [t for t in tried if t["ok"]]
+    pick = (with_latest or reachable or [None])[0]
+    if pick is None:
+        res = check_latest(items[0], force=force)
+        brief = "；".join("%s：%s" % (t["repo"], t["error"] or "无响应") for t in tried[:4])
+        res["error"] = "所有更新源都不可用（%s）" % brief
+        res["auto"] = True
+        res["source_ms"] = tried[0]["ms"] if tried else 0
+        res["tried"] = tried
+        return res
+
+    res = check_latest(pick["repo"], force=False)
+    if res.get("error"):
+        res = check_latest(pick["repo"], force=True)
+    res["auto"] = True
+    res["source_ms"] = pick["ms"]
+    res["tried"] = tried
+    res["repo"] = pick["repo"]
+    res["html_url"] = ver.release_page(pick["repo"])
+    return res
 
 
 def check_latest(repo=None, force=False, timeout=API_TIMEOUT):

@@ -42,6 +42,8 @@ DEFAULT_SETTINGS = {
     "wallpaper_dim": 55,
     "wallpaper_ver": 0,
     "update_repo": DEFAULT_UPDATE_REPO,
+    "update_sources": [],
+    "update_auto": True,
 }
 AVATAR_MAX_BYTES = 2 * 1024 * 1024
 WALLPAPER_MAX_BYTES = 6 * 1024 * 1024
@@ -267,6 +269,34 @@ def clean_settings(incoming, base):
         if repo and not REPO_RE.match(repo):
             raise ValueError("更新源要填 GitHub 的 owner/repo，例如 someone/multi-ai-debate")
         out["update_repo"] = repo or DEFAULT_UPDATE_REPO
+    if "update_auto" in incoming:
+        val = incoming.get("update_auto")
+        if isinstance(val, str):
+            val = val.strip().lower() in ("1", "true", "yes", "on", "是")
+        out["update_auto"] = bool(val)
+    if "update_sources" in incoming:
+        raw = incoming.get("update_sources")
+        if raw is None:
+            raw = []
+        if isinstance(raw, str):
+            raw = [x for x in re.split(r"[\s,;，；]+", raw) if x]
+        if not isinstance(raw, list):
+            raise ValueError("更新源列表格式不对")
+        clean = []
+        for item in raw:
+            r = str(item or "").strip()
+            r = re.sub(r"^https?://(www\.)?github\.com/", "", r, flags=re.I).strip("/")
+            if r.lower().endswith(".git"):
+                r = r[:-4]
+            if not r:
+                continue
+            if not REPO_RE.match(r):
+                raise ValueError("更新源要填 GitHub 的 owner/repo，例如 someone/multi-ai-debate")
+            if r not in clean:
+                clean.append(r)
+        if len(clean) > 10:
+            raise ValueError("自定义更新源最多 10 个")
+        out["update_sources"] = clean
     if "wallpaper_ver" in incoming:
         try:
             out["wallpaper_ver"] = max(0, int(incoming.get("wallpaper_ver")))
