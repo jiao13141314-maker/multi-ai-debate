@@ -63,6 +63,45 @@ def test_llm_reasoning():
           llm._extract_text({"choices": [{"delta": {"content": "正文"}}]}) == "正文")
 
 
+class _PingHandler(BaseHTTPRequestHandler):
+    """模拟推理模型：token 预算太小时只返回 reasoning_content，不给 content。"""
+
+    def do_POST(self):
+        length = int(self.headers.get("content-length") or 0)
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except Exception:
+            body = {}
+        enough = int(body.get("max_tokens") or 0) > 32
+        msg = {"role": "assistant", "content": "ok" if enough else "",
+               "finish_reason": "stop" if enough else "length"}
+        if not enough:
+            msg["reasoning_content"] = "先想一想"
+        payload = json.dumps({"choices": [{"message": msg}], "usage": {"prompt_tokens": 5,
+                               "completion_tokens": 3, "total_tokens": 8}}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_check_connection_reasoning_budget():
+    httpd = HTTPServer(("127.0.0.1", 0), _PingHandler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = "http://127.0.0.1:%d/v1" % httpd.server_address[1]
+        ok, category, detail, _ms = llm.check_connection(url, "k", "m", timeout=(2, 5))
+        check("连通检测给推理模型留足了回答 token", ok is True and not category, (ok, category, detail))
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 class _SSEHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("content-length") or 0)
@@ -267,6 +306,7 @@ def test_single_instance():
 def main():
     try:
         test_llm_reasoning()
+        test_check_connection_reasoning_budget()
         test_sse_utf8()
         test_debate_rules()
         test_store_keys_and_corrupt()

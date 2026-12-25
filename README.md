@@ -164,7 +164,7 @@ python app/server.py --host 0.0.0.0 --port 8000 --token 你的口令
 
 **版本从哪来**：`app/version.py` 里的 `VERSION`（唯一来源，界面、安装器、卸载登记、打包脚本都读它）与 `UPDATE_REPO`（默认 `jiao13141314-maker/multi-ai-debate`）。更新检查读 GitHub 的 `releases/latest`，升级包取 Release 附件 `MultiAIDebate.exe`。
 
-**界面上怎么用**：顶栏右上角有版本号按钮（如 `v1.4.4`），点开是「关于与更新」：
+**界面上怎么用**：顶栏右上角有版本号按钮（如 `v1.4.5`），点开是「关于与更新」：
 
 - 启动后静默查一次（服务端缓存 5 分钟），有新版本时版本号右上角亮红点，并弹一条不会打断操作的提示；
 - 弹窗里可点「检查更新」（`?force=1` 绕过缓存），会列出新版本号、发布时间、更新说明与附件；
@@ -247,7 +247,7 @@ python tests/update_apply_test.py
 DEBATE_DATA_DIR=/tmp/debate_desktop python desktop.py --selftest
 xvfb-run -a -s "-screen 0 1400x900x24" python desktop.py   # 需 pywebview + Qt/GTK
 
-# 18) 第二轮审计修复回归（32 项，纯本地）：reasoning 不当正文、SSE 编码、Key 作用域、损坏配置备份、
+# 18) 第二轮审计修复回归（33 项，纯本地）：reasoning 不当正文、SSE 编码、Key 作用域、损坏配置备份、
 #     立论不泄题、否定反驳、引用一致、自动选源作用域、sha256 换源、Host 校验、单实例锁等
 python tests/audit_fix_test.py
 
@@ -256,7 +256,7 @@ python tests/audit_fix_test.py
 TEST_BASE=http://127.0.0.1:8000 MOCK_BASE=http://127.0.0.1:18081/v1 python tests/frontend_fix_test.py
 ```
 
-全部测试合计 611 项（接口 32 + 主界面 23 + 补充界面 14 + 修复回归 40 + 用量界面 16 + 外观与通道 65 + 性能 19 + 安装向导 56 + 版本/升级/卸载 105 + 服务商预设与 WorkBuddy 41 + 更新源多选与自动选源 53 + 镜像加速 32 + WorkBuddy 密钥直连 38 + 自替换升级 36 + 第二轮审计修复 32 + 前端修复 9）。`tests/installer_test.py` 自己会用 `xvfb-run` 重开虚拟显示器，不需要先起服务器。
+全部测试合计 612 项（接口 32 + 主界面 23 + 补充界面 14 + 修复回归 40 + 用量界面 16 + 外观与通道 65 + 性能 19 + 安装向导 56 + 版本/升级/卸载 105 + 服务商预设与 WorkBuddy 41 + 更新源多选与自动选源 53 + 镜像加速 32 + WorkBuddy 密钥直连 38 + 自替换升级 36 + 第二轮审计修复 33 + 前端修复 9）。`tests/installer_test.py` 自己会用 `xvfb-run` 重开虚拟显示器，不需要先起服务器。
 
 桌面壳已实测（Linux/Xvfb，截图见 `tests/shots/desktop_window.png`）：`desktop.py` 起独立窗口、窗口内渲染同一份聊天界面、无地址栏与标签页、窗口 ID 可被 `xdotool` 找到、`--selftest` 返回 0；Windows 上同一路径改用 WebView2 渲染，未在本环境验证。
 

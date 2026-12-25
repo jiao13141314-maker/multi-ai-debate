@@ -340,7 +340,9 @@ def check_connection(base_url, api_key, model, timeout=(8, 30)):
         chat_once(
             base_url, api_key, model,
             [{"role": "user", "content": "ping，请只回复 ok"}],
-            max_tokens=8, temperature=0, timeout=timeout,
+            # 推理模型会先把 token 花在 reasoning_content 上；给 8 个 token 时
+            # content 还是空的，会被误判成“空响应/未连接”。给足一个很小的回答预算。
+            max_tokens=256, temperature=0, timeout=timeout,
         )
         return True, "", "", int((time.time() - started) * 1000)
     except LLMError as exc:
