@@ -173,6 +173,7 @@ python app/server.py --host 0.0.0.0 --port 8000 --token 你的口令
 - 安装时由 `build/windows/register_app.ps1` 写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\MultiAIDebate`，带 `DisplayName` / `DisplayVersion` / `Publisher` / `DisplayIcon` / `InstallLocation` / `UninstallString` / `QuietUninstallString` / `EstimatedSize` / `InstallDate` / `NoModify` / `NoRepair` / `URLInfoAbout` —— 这正是「程序和功能」与 360 软件管家「软件卸载」列表读取的位置，免管理员权限（写当前用户）。
 - 卸载动作：`MultiAIDebate.exe --uninstall`（`QuietUninstallString` 是 `--uninstall --silent`）。交互模式弹系统对话框问「是＝连数据一起删 / 否＝只卸程序保留数据 / 取消＝不卸」。
 - 因为 Windows 不让程序删掉正在运行的自己，主程序收到请求后写一个临时 PowerShell 脚本并立刻退出，由脚本等进程退出后收尾：删 exe（带重试）、删桌面与开始菜单快捷方式、删两个注册表键（Uninstall 项与 `HKCU\Software\MultiAIDebate`）、清理升级临时包；**安装目录只在为空时才删**（默认装在 `build\windows`，里面还有源码时绝不能递归删）；用户数据默认保留，只有 `--purge-data` 才删。
+- 更新检测读的是 GitHub 的公开接口，**仓库必须是 public**；仓库还是私有时匿名访问会 404，界面会提示「还没有发布版本，或仓库不存在/不公开」。在仓库 Settings → General → Danger Zone → Change visibility 改成 Public 即可（或把「更新源」改成自己的 public 仓库）。
 - 360 软件管家如果没立刻显示，点一下它的「刷新/重新扫描」；它是按注册表扫描本机已装软件的，装完才登记的那一条要等下次扫描。
 - 命令行也可用：`MultiAIDebate.exe --version` 看版本，`--uninstall --silent` 静默卸载，`--uninstall --purge-data` 连数据一起清。
 
