@@ -2084,6 +2084,7 @@
     $("#repoInput").value = S.settings.update_repo || "";
     var auto = S.settings.update_auto !== false;
     if ($("#autoSource")) $("#autoSource").checked = auto;
+    if ($("#mirrorBoost")) $("#mirrorBoost").checked = S.settings.update_mirror !== false;
   }
 
   function afterRepoChange(msg) {
@@ -2140,10 +2141,14 @@
       if (res.selected && S.settings) S.settings.update_repo = res.selected;
       if (res.extra && S.settings) S.settings.update_sources = res.extra;
       if (S.settings && typeof res.auto === "boolean") S.settings.update_auto = res.auto;
+      if (S.settings && typeof res.mirror === "boolean") S.settings.update_mirror = res.mirror;
       var hint = $("#repoHint");
       if (hint) {
         var n = (res.sources || []).length;
-        hint.textContent = n > 1 ? ("共 " + n + " 个源" + (res.auto ? " · 自动选最快" : " · 只用选中的")) : (res.auto ? "已开自动选最快" : "");
+        var h = n > 1 ? ("共 " + n + " 个源" + (res.auto ? " · 自动选最快" : " · 只用选中的"))
+          : (res.auto ? "已开自动选最快" : "");
+        if (res.mirror) h += (h ? " · " : "") + "镜像加速开";
+        hint.textContent = h;
       }
       if (repoPop && !repoPop.classList.contains("hidden")) renderRepoList();
     }).catch(function () {});
@@ -2159,7 +2164,8 @@
       var right = ok ? (t.latest ? ("最新 " + esc(t.latest)) : "可连通，暂无发布") : esc(t.error || "不可用");
       return '<div class="rp-row">' +
         (i === 0 && ok ? '<span class="rp-best">最快</span>' : "") +
-        '<span class="rp-repo" title="' + esc(t.repo) + '">' + esc(t.repo) + '</span>' +
+        '<span class="rp-repo" title="' + esc(t.repo) + '">' + esc(t.repo) +
+          (t.mirror ? ' <span class="rp-mirror">' + esc(t.mirror_name || t.mirror) + '</span>' : '') + '</span>' +
         '<span class="rp-ms">' + esc(String(t.ms || 0)) + ' ms</span>' +
         '<span class="' + (ok ? "rp-ok" : "rp-bad") + '">' + right + '</span>' +
       '</div>';
@@ -2196,6 +2202,7 @@
     $("#repoInput").value = repo;
     $("#aboutRepo").textContent = repo || "未设置";
     $("#autoSource").checked = !(S.settings && S.settings.update_auto === false);
+    $("#mirrorBoost").checked = !(S.settings && S.settings.update_mirror === false);
     $("#repoProbe").classList.add("hidden");
     refreshRepoSources();
     if (S.updateInfo) renderUpdate(S.updateInfo);
@@ -2204,7 +2211,7 @@
   /** 检查结果里带上「实际用的哪个源、多快」 */
   function sourceSuffix(info) {
     if (!info || !info.repo) return "";
-    var text = " · 来源 " + info.repo;
+    var text = " · 来源 " + info.repo + (info.mirror ? " · 镜像 " + (info.mirror_name || info.mirror) : "");
     if (info.auto) {
       text += "（自动选最快" + (info.source_ms ? " " + info.source_ms + " ms" : "") +
         (info.tried && info.tried.length ? "，共测 " + info.tried.length + " 个源" : "") + "）";
@@ -2513,6 +2520,15 @@
       openRepoPop();
     });
     $("#btnProbeSources").addEventListener("click", probeRepoSources);
+    $("#mirrorBoost").addEventListener("change", function (e) {
+      var on = !!e.target.checked;
+      api("POST", "/api/settings", { update_mirror: on }).then(function (res) {
+        applySettingsLocal(res);
+        refreshRepoSources();
+        checkUpdate(true);
+        toast(on ? "已开启镜像加速：自动测速选最快的镜像，失败回退直连" : "已关闭镜像加速：只用 GitHub 直连");
+      }).catch(function (err) { toast((err && err.message) || "保存失败"); });
+    });
     $("#autoSource").addEventListener("change", function (e) {
       var on = !!e.target.checked;
       api("POST", "/api/settings", { update_auto: on }).then(function (res) {

@@ -44,6 +44,7 @@ DEFAULT_SETTINGS = {
     "update_repo": DEFAULT_UPDATE_REPO,
     "update_sources": [],
     "update_auto": True,
+    "update_mirror": True,
 }
 AVATAR_MAX_BYTES = 2 * 1024 * 1024
 WALLPAPER_MAX_BYTES = 6 * 1024 * 1024
@@ -274,6 +275,11 @@ def clean_settings(incoming, base):
         if isinstance(val, str):
             val = val.strip().lower() in ("1", "true", "yes", "on", "是")
         out["update_auto"] = bool(val)
+    if "update_mirror" in incoming:
+        val = incoming.get("update_mirror")
+        if isinstance(val, str):
+            val = val.strip().lower() in ("1", "true", "yes", "on", "是")
+        out["update_mirror"] = bool(val)
     if "update_sources" in incoming:
         raw = incoming.get("update_sources")
         if raw is None:

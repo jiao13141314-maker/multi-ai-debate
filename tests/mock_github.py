@@ -36,6 +36,13 @@ def download():
                     headers={"Content-Length": str(len(PAYLOAD))})
 
 
+@APP.get("/mirror/{rest:path}")
+def mirror(rest: str):
+    """假「GitHub 反代镜像」：/mirror/https://github.com/... 原样回同一份附件，用来测镜像下载。"""
+    return Response(PAYLOAD, media_type="application/octet-stream",
+                    headers={"Content-Length": str(len(PAYLOAD))})
+
+
 @APP.get("/repos/{owner}/{repo}/releases/latest")
 def latest(owner: str, repo: str, request: Request):
     key = repo.lower()

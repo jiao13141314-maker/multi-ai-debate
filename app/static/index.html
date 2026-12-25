@@ -194,6 +194,9 @@
           <label class="repo-auto" title="勾上后：每次检查/下载都并发测速所有源，用最快的那个；它不可用时自动换下一个">
             <input type="checkbox" id="autoSource"> 自动选最快的源
           </label>
+          <label class="repo-auto" title="通过 GitHub 反代镜像（gh-proxy.com、ghproxy.monkeyray.net 等）查版本和下载；每次都并发测速选最快，镜像全不可用时自动回退官方直连">
+            <input type="checkbox" id="mirrorBoost"> 镜像加速
+          </label>
           <button class="btn small" id="btnProbeSources" type="button" title="给每个更新源测一次速度，看哪个快">测速</button>
           <span class="repo-hint" id="repoHint"></span>
         </div>

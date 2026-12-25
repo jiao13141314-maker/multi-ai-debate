@@ -147,16 +147,32 @@ def _update_extra_sources():
     return list(store.get_settings().get("update_sources") or [])
 
 
+def _update_mirror_on():
+    return bool(store.get_settings().get("update_mirror", True))
+
+
+def _update_mirror_list():
+    """开启镜像加速时参与测速的反代镜像；自定义了 GitHub API（测试/自建反代）时只用直连。"""
+    if not _update_mirror_on():
+        return None
+    if os.environ.get("DEBATE_GITHUB_API"):
+        return None
+    if (os.environ.get("DEBATE_MIRRORS") or "").strip().lower() in ("0", "false", "off", "no"):
+        return None
+    return list(update.MIRRORS)
+
+
 def _update_candidates():
     """当前选中的源 + 自己加的多个源（去重）。"""
     return update.repo_candidates(_update_repo(), _update_extra_sources())
 
 
 def _resolve_update(force=False):
-    """按设置决定：自动模式并发测速挑最快的源，否则只用当前选中的源。"""
+    """按设置决定：自动模式或开了镜像加速时并发测速（仓库 × 镜像）挑最快的，否则只用当前选中的源。"""
     cands = _update_candidates()
-    if _update_auto() and len(cands) > 1:
-        res = update.check_best(cands, force=force)
+    mirrors = _update_mirror_list()
+    if (_update_auto() and len(cands) > 1) or mirrors:
+        res = update.check_best(cands, force=force, mirrors=mirrors)
     else:
         res = update.check_latest(cands[0] if cands else _update_repo(), force=force)
         res.setdefault("auto", False)
@@ -172,6 +188,9 @@ def _source_payload():
         "extra": _update_extra_sources(),
         "default_repo": appver.UPDATE_REPO,
         "auto": _update_auto(),
+        "mirror": _update_mirror_on(),
+        "mirrors": [{"id": m["id"], "name": m["name"], "api": bool(m.get("api")), "dl": bool(m.get("dl"))}
+                    for m in update.MIRRORS],
     }
 
 
@@ -202,7 +221,7 @@ async def api_update_probe(request: Request):
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     cands = _update_candidates()
-    tried = update.probe_sources(cands)
+    tried = update.probe_sources(cands, _update_mirror_list())
     out = _source_payload()
     out["tried"] = tried
     out["fastest"] = tried[0]["repo"] if tried else ""
@@ -236,7 +255,7 @@ async def api_update_download(request: Request):
         return JSONResponse({"error": "这个版本没有可下载的安装包，请到 Release 页面下载"}, status_code=409)
     if update.download_state().get("state") != "downloading":
         update.reset_download()
-    ok, msg = update.start_download(asset, info.get("latest") or "")
+    ok, msg = update.start_download(asset, info.get("latest") or "", info.get("mirror") or "")
     if not ok:
         return JSONResponse({"error": msg}, status_code=409)
     return {"ok": True, "version": info.get("latest") or "", "asset": asset.get("name"), "size": asset.get("size")}
