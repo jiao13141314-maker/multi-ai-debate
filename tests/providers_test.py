@@ -41,7 +41,10 @@ def api_checks():
     check("预设 base_url 不重复", len(urls) == len(set(urls)))
     check("每项都有名称/分组/说明", all(p.get("name") and p.get("group") and p.get("note") for p in presets))
     groups = sorted({p.get("group") for p in presets})
-    check("分组含本机网关与国内外服务", set(groups) == {"本机网关", "国内服务", "海外服务"}, groups)
+    check("分组含官方密钥、本机网关与国内外服务", set(groups) == {"官方密钥", "本机网关", "国内服务", "海外服务"}, groups)
+    ck = [p for p in presets if p.get("id") == "workbuddy_ck"]
+    check("含 WorkBuddy 访问密钥直连预设", bool(ck) and ck[0]["base_url"] == "https://copilot.tencent.com/v2" and ck[0]["group"] == "官方密钥",
+          [p.get("id") for p in presets][:2])
     local = [p for p in presets if p.get("local")]
     check("本机预设标记 key_optional", all(p.get("key_optional") for p in local), len(local))
     remote = [p for p in presets if not p.get("local")]

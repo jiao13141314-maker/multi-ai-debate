@@ -12,8 +12,43 @@ import requests
 PROBE_TIMEOUT = (1.2, 1.8)
 USER_AGENT = "MultiAIDebate/1.3"
 
+# WorkBuddy 官方网关（Code CLI 用的那条），用 ck_ 访问密钥直连：
+# 地址取自 WorkBuddy Code CLI 的 product.json（国内站为 copilot.tencent.com，/v2/chat/completions）。
+# 这个网关没有 /models 接口，所以模型清单写在这里（取自 CLI 内置的 cli agent 模型表）。
+WORKBUDDY_CK_BASE = "https://copilot.tencent.com/v2"
+WORKBUDDY_CK_BASES = (
+    "https://copilot.tencent.com/v2",
+    "https://www.workbuddy.cn/v2",
+    "https://www.codebuddy.cn/v2",
+)
+WORKBUDDY_CK_MODELS = [
+    "deepseek-v4-pro",
+    "deepseek-v4.1-flash",
+    "glm-5.3",
+    "glm-5.3-flash",
+    "kimi-k3-2",
+    "kimi-k2.7",
+    "minimax-m3-pay",
+    "hy4",
+    "hy3",
+]
+
 # group 用于界面分组；key_optional=True 表示这类本地服务通常不校验 Key
 PRESETS = [
+    {
+        "id": "workbuddy_ck",
+        "name": "WorkBuddy 访问密钥（ck_ 直连）",
+        "group": "官方密钥",
+        "base_url": WORKBUDDY_CK_BASE,
+        "local": False,
+        "key_optional": False,
+        "models": list(WORKBUDDY_CK_MODELS),
+        "note": "填 WorkBuddy「API 管理」里生成的 ck_ 开头访问密钥，消耗的是 WorkBuddy 账号积分。"
+                "平台按 Code CLI 的方式带 X-API-Key 请求头发到官方网关；"
+                "该网关没有模型列表接口，点「读取模型」会列出常见可选模型。"
+                "报 401/403 时可把地址换成 https://www.workbuddy.cn/v2 再试。"
+                "属非官方用法，官方收紧时可能失效。",
+    },
     {
         "id": "workbuddy",
         "name": "WorkBuddy 本机网关（DSH）",
@@ -185,6 +220,14 @@ def presets():
     return json.loads(json.dumps(PRESETS, ensure_ascii=False))
 
 
+def is_workbuddy_ck_base(base_url):
+    """是不是 WorkBuddy 官方网关（ck_ 密钥那条通道）。"""
+    base = (base_url or "").strip().rstrip("/").lower()
+    if not base:
+        return False
+    return any(base == b or base.startswith(b + "/") for b in WORKBUDDY_CK_BASES)
+
+
 def preset_by_base(base_url):
     base = (base_url or "").strip().rstrip("/").lower()
     for p in PRESETS:
@@ -202,11 +245,17 @@ def list_models(base_url, api_key="", timeout=(3, 8)):
         return [], "未填写 API 地址"
     if base.endswith("/chat/completions"):
         base = base[: -len("/chat/completions")]
+    if is_workbuddy_ck_base(base):
+        # 官方网关只有 /v2/chat/completions，没有模型列表接口：直接给内置清单，省一次 404
+        return list(WORKBUDDY_CK_MODELS), ""
     url = base + "/models"
     key = (api_key or "").strip()
     headers = {"User-Agent": USER_AGENT}
     if key:
         headers["Authorization"] = "Bearer " + key
+        if is_workbuddy_ck_base(base):
+            headers["X-API-Key"] = key
+            headers["X-Product"] = "CLI"
     try:
         resp = requests.get(url, headers=headers, timeout=timeout)
     except requests.exceptions.Timeout:

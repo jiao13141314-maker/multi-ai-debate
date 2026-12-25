@@ -97,8 +97,9 @@ python app/server.py --host 0.0.0.0 --port 8000 --token 你的口令
 - 「复制一份」可快速建同平台角色；「删除」后需点「保存并检测」。
 - API Key 输入框默认圆点，点「显示」才明文；保存后界面只回传掩码，日志/报错/导出均不含密钥。
 - 保存后自动并行试连：成功绿点「已连接（延迟 N ms）」；失败红点「未连接 · 原因」（密钥错误 / 地址不通 / 模型不存在 / 超时 / 请求被限流 / 配置不完整）；有「重新检测」与「重新检测全部」。
-- **API 地址可选列表**（`app/providers.py` + `GET /api/providers`）：`base_url` 右侧「常用服务 ▾」弹出可搜索面板，按「本机网关 / 国内服务 / 海外服务」分组列出 15 个常用入口（WorkBuddy 本机网关、Ollama、LM Studio、腾讯云 TokenHub、腾讯混元、DeepSeek、月之暗面 Kimi、阿里云百炼、智谱 GLM、硅基流动、火山引擎方舟、MiniMax、OpenAI、OpenRouter、Groq），选中即回填地址、显示该家的取 Key 位置与建议模型（可点 chip 填入）；末项「自定义地址…」保持手填能力。
+- **API 地址可选列表**（`app/providers.py` + `GET /api/providers`）：`base_url` 右侧「常用服务 ▾」弹出可搜索面板，按「官方密钥 / 本机网关 / 国内服务 / 海外服务」分组列出 16 个常用入口（WorkBuddy 访问密钥直连、WorkBuddy 本机网关、Ollama、LM Studio、腾讯云 TokenHub、腾讯混元、DeepSeek、月之暗面 Kimi、阿里云百炼、智谱 GLM、硅基流动、火山引擎方舟、MiniMax、OpenAI、OpenRouter、Groq），选中即回填地址、显示该家的取 Key 位置与建议模型（可点 chip 填入）；末项「自定义地址…」保持手填能力。
 - **调用 WorkBuddy**：WorkBuddy 客户端本身不提供 OpenAI 兼容的个人 API，需要本机跑社区网关插件（DSH 的 `dsh-connect-workbuddy` 一类，把 WorkBuddy 账号转成 `http://127.0.0.1:端口/v1`），再在角色里选「WorkBuddy 本机网关（DSH）」，Key 填网关页面的 API Key（常见 `wbg-` 开头，未校验可留空）、模型名点「读取模型」从 `/v1/models` 里选。消耗的是 WorkBuddy 账号积分。
+- **WorkBuddy 访问密钥直连（ck_，v1.4.2）**：不用装任何桥，直接在「常用服务」选「WorkBuddy 访问密钥（ck_ 直连）」（地址 `https://copilot.tencent.com/v2`），Key 填 WorkBuddy「API 管理」里 `ck_` 开头的访问密钥即可。平台按 Code CLI 的方式请求官方网关的 `/v2/chat/completions`，并额外带上 `X-API-Key` 与 `X-Product: CLI` 请求头（别家服务商不带这两个头）。该网关没有 `/models` 接口，点「读取模型」会直接返回内置清单（deepseek-v4-pro / deepseek-v4.1-flash / glm-5.3 / kimi-k3-2 / minimax-m3-pay / hy4 等），也可手填其它模型 ID。常见报错已翻译成人话：`invalid_format` → 密钥没复制完整，`not_found` / `invalid_token` → 密钥不存在或已过期需重新生成。国内站账号如报鉴权失败，可把地址换成 `https://www.workbuddy.cn/v2`。属非官方用法，官方收紧时可能失效。
 - **扫描本机网关**：面板顶部「扫描本机网关」调 `POST /api/providers/detect-local`，并发探测 127.0.0.1 上 9055 / 9056 / 8790 / 8787 / 8317（WorkBuddy 网关）、11434（Ollama）、1234（LM Studio）的 `/models`，命中的直接列出来点一下就填入；没命中会提示去启动网关或手填。
 - **读取模型**：模型名右侧「读取模型」调 `POST /api/providers/models`（`GET {base_url}/models`，密钥框留空时用已保存的密钥），把返回的模型 ID 列成下拉直接选；地址不可达 / Key 无效 / 不支持该接口都会给出明确原因。
 - 输入/输出单价的含义：填该模型在服务商处的**每百万 tokens 价格**，程序据此把 token 用量换算成金额；填 0 或留空就只统计 token 不算钱，不会编造金额。
@@ -163,7 +164,7 @@ python app/server.py --host 0.0.0.0 --port 8000 --token 你的口令
 
 **版本从哪来**：`app/version.py` 里的 `VERSION`（唯一来源，界面、安装器、卸载登记、打包脚本都读它）与 `UPDATE_REPO`（默认 `jiao13141314-maker/multi-ai-debate`）。更新检查读 GitHub 的 `releases/latest`，升级包取 Release 附件 `MultiAIDebate.exe`。
 
-**界面上怎么用**：顶栏右上角有版本号按钮（如 `v1.4.1`），点开是「关于与更新」：
+**界面上怎么用**：顶栏右上角有版本号按钮（如 `v1.4.2`），点开是「关于与更新」：
 
 - 启动后静默查一次（服务端缓存 5 分钟），有新版本时版本号右上角亮红点，并弹一条不会打断操作的提示；
 - 弹窗里可点「检查更新」（`?force=1` 绕过缓存），会列出新版本号、发布时间、更新说明与附件；
@@ -223,7 +224,7 @@ python tests/installer_test.py
 #     含 semver 比较、缓存、下载 sha256 校验、404/限流/无附件降级、更新源校验、界面弹窗（明暗两套）
 python tests/update_test.py
 
-# 12) 常用服务商预设与 WorkBuddy 接入（40 项：预设接口结构、读取模型列表/复用已存密钥/错误分支、本机扫描、界面面板分组·搜索·回填·建议模型·读取模型·Esc 与点击外关闭、深色截图）
+# 12) 常用服务商预设与 WorkBuddy 接入（41 项：预设接口结构、读取模型列表/复用已存密钥/错误分支、本机扫描、界面面板分组·搜索·回填·建议模型·读取模型·Esc 与点击外关闭、深色截图）
 TEST_BASE=http://127.0.0.1:8000 MOCK_BASE=http://127.0.0.1:18081/v1 python tests/providers_test.py
 
 # 13) 更新源多选 / 自动选最快 / 测速（53 项，自带假 GitHub 与程序实例；含 slow 慢源验证真的挑最快的、坏源回退、全部失败合并报错、下载也走最快源、界面选源/添加/删除/测速/开关自动）
@@ -233,12 +234,16 @@ python tests/update_sources_test.py
 #     镜像下载与失败换源、sha256 校验拒收、update_mirror 开关）
 python tests/mirror_test.py
 
-# 15) 桌面壳验证：自检内置后端 + Linux 下用虚拟显示器跑真实窗口并截图
+# 15) WorkBuddy 访问密钥直连（38 项，自带假网关；含预设与内置模型清单、X-API-Key/X-Product 请求头、
+#     不误伤其他服务商、静默读取模型、401 三种报错文案、非流式与流式端到端）
+python tests/workbuddy_ck_test.py
+
+# 16) 桌面壳验证：自检内置后端 + Linux 下用虚拟显示器跑真实窗口并截图
 DEBATE_DATA_DIR=/tmp/debate_desktop python desktop.py --selftest
 xvfb-run -a -s "-screen 0 1400x900x24" python desktop.py   # 需 pywebview + Qt/GTK
 ```
 
-全部测试合计 486 项（接口 32 + 主界面 23 + 补充界面 14 + 修复回归 40 + 用量界面 16 + 外观与通道 64 + 性能 19 + 安装向导 56 + 版本/升级/卸载 98 + 服务商预设与 WorkBuddy 40 + 更新源多选与自动选源 53 + 镜像加速 31），当前全部通过。`tests/installer_test.py` 自己会用 `xvfb-run` 重开虚拟显示器，不需要先起服务器。
+全部测试合计 525 项（接口 32 + 主界面 23 + 补充界面 14 + 修复回归 40 + 用量界面 16 + 外观与通道 64 + 性能 19 + 安装向导 56 + 版本/升级/卸载 98 + 服务商预设与 WorkBuddy 41 + 更新源多选与自动选源 53 + 镜像加速 31 + WorkBuddy 密钥直连 38），当前全部通过。`tests/installer_test.py` 自己会用 `xvfb-run` 重开虚拟显示器，不需要先起服务器。
 
 桌面壳已实测（Linux/Xvfb，截图见 `tests/shots/desktop_window.png`）：`desktop.py` 起独立窗口、窗口内渲染同一份聊天界面、无地址栏与标签页、窗口 ID 可被 `xdotool` 找到、`--selftest` 返回 0；Windows 上同一路径改用 WebView2 渲染，未在本环境验证。
 

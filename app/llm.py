@@ -3,6 +3,7 @@
 
 import json
 import time
+from urllib.parse import urlparse
 
 import requests
 
@@ -38,6 +39,37 @@ def scrub(text, key):
     return text
 
 
+# WorkBuddy 官方网关（Code CLI 那条通道）：除了 Bearer，还要求 X-API-Key 请求头
+WORKBUDDY_CK_BASES = (
+    "https://copilot.tencent.com/v2",
+    "https://www.workbuddy.cn/v2",
+    "https://www.codebuddy.cn/v2",
+)
+
+
+def is_workbuddy_ck(base_url):
+    """地址是不是 WorkBuddy 官方网关（/v2 路径或上述域名）。"""
+    raw = (base_url or "").strip().rstrip("/").lower()
+    if not raw:
+        return False
+    if any(raw == b or raw.startswith(b + "/") for b in WORKBUDDY_CK_BASES):
+        return True
+    try:
+        u = urlparse(raw)
+    except ValueError:
+        return False
+    host = (u.hostname or "").lower()
+    return host in ("copilot.tencent.com", "www.workbuddy.cn", "www.codebuddy.cn") and "/v2" in (u.path or "")
+
+
+def extra_headers(base_url, api_key):
+    """个别服务商需要额外请求头：WorkBuddy 官方网关要 X-API-Key（+ X-Product: CLI）。"""
+    key = (api_key or "").strip()
+    if key and is_workbuddy_ck(base_url):
+        return {"X-API-Key": key, "X-Product": "CLI"}
+    return {}
+
+
 def chat_endpoint(base_url):
     base = (base_url or "").strip().rstrip("/")
     if not base:
@@ -66,6 +98,14 @@ def classify_http_error(resp, key=""):
     status = resp.status_code
     msg = _error_snippet(resp, key)
     low = msg.lower()
+    raw = (resp.text or "").lower()
+    if status == 401 and "invalid_format" in low + raw:
+        return LLMError(ERR_KEY, "HTTP 401：密钥格式不对 —— 要填 WorkBuddy「API 管理」里 ck_ 开头的一整串访问密钥"
+                                 "（完整复制，别漏字符），不是 sk- 那类通用 Key", status=status)
+    if status in (401, 403) and ("not_found" in low + raw or "invalid_token" in low + raw
+                                  or "invalid_credentials" in low + raw):
+        return LLMError(ERR_KEY, "HTTP %d：访问密钥不存在、已删除或已过期，请到 WorkBuddy「API 管理」重新生成" % status,
+                        status=status)
     if status == 429:
         return LLMError(ERR_RATE, "HTTP 429：%s" % (msg or "请求过于频繁或额度不足"), status=status)
     if status in (401, 403):
@@ -91,6 +131,7 @@ def _build(base_url, api_key, model, messages, max_tokens, temperature, stream):
     key = (api_key or "").strip()
     if key:
         headers["Authorization"] = "Bearer " + key
+        headers.update(extra_headers(base_url, key))
     payload = {
         "model": model.strip(),
         "messages": messages,
