@@ -12,6 +12,7 @@
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -485,6 +486,8 @@ def _run_download(asset, version, dest_dir=None, mirror=""):
 
 # ---------------------------------------------------------------- 自替换
 
+LOG_NAME = "update.log"
+
 
 def is_frozen():
     return bool(getattr(sys, "frozen", False))
@@ -495,32 +498,195 @@ def can_self_update():
     return is_frozen() and sys.platform == "win32"
 
 
-def build_replace_script(new_exe, target_exe, pid=None):
-    """生成「等旧进程退出 → 覆盖 exe → 启动新版 → 清理」的 PowerShell 脚本。"""
+def log_path():
+    """升级日志放在数据目录（%APPDATA%\\MultiAIDebate\\update.log），方便出问题时回看。"""
+    try:
+        from .store import data_dir
+
+        return os.path.join(str(data_dir()), LOG_NAME)
+    except Exception:
+        return os.path.join(tempfile.gettempdir(), LOG_NAME)
+
+
+def log_line(msg):
+    try:
+        path = log_path()
+        d = os.path.dirname(path)
+        if d and not os.path.isdir(d):
+            os.makedirs(d, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
+    except OSError:
+        pass
+
+
+def read_log(max_bytes=20000):
+    """读升级日志尾部（界面「升级日志」用）。"""
+    try:
+        path = log_path()
+        if not os.path.isfile(path):
+            return ""
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
+            data = fh.read()
+        return data.decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(256 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _notify(text, error=True):
+    """Windows 上弹系统提示框；其它平台只写日志/打印。"""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            flags = 0x10 if error else 0x40  # MB_ICONERROR / MB_ICONINFORMATION
+            ctypes.windll.user32.MessageBoxW(0, str(text), "多AI辩论 升级", flags)
+            return
+        except Exception:
+            pass
+    print(str(text), file=sys.stderr)
+
+
+def _pid_alive(pid):
+    """旧进程是否还活着（Windows 用 OpenProcess；超时没权限时保守当活着）。"""
+    try:
+        pid = int(pid)
+    except Exception:
+        return False
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            h = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                ok = ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+                # STILL_ACTIVE = 259
+                return bool(ok) and code.value == 259
+            finally:
+                ctypes.windll.kernel32.CloseHandle(h)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _can_write_target(path):
+    """目标 exe（或它所在目录）现在能不能写：正在运行的 exe 会因为被占用而写不了。"""
+    try:
+        if os.path.exists(path):
+            with open(path, "r+b"):
+                pass
+            return True
+        d = os.path.dirname(path) or "."
+        probe = os.path.join(d, ".wb_write_test_%d" % os.getpid())
+        with open(probe, "wb") as fh:
+            fh.write(b"x")
+        os.remove(probe)
+        return True
+    except OSError:
+        return False
+
+
+def build_replace_script(new_exe, target_exe, pid=None, logfile=None):
+    """回退方案：生成「等旧进程退出 → 覆盖 exe → 校验 → 启动新版」的 PowerShell 脚本。
+
+    正常路径不再用它（改用新版 exe 自己的 --finish-update），只在无法启动新版进程时兜底。
+    脚本会写日志、复制后校验大小，失败时不删除新版文件，也不乱启动旧程序。
+    """
     pid = os.getpid() if pid is None else int(pid)
     new_exe = str(new_exe).replace("'", "''")
     target_exe = str(target_exe).replace("'", "''")
+    logfile = str(logfile or log_path()).replace("'", "''")
     lines = [
         "$ErrorActionPreference = 'SilentlyContinue'",
         "$new = '%s'" % new_exe,
         "$dst = '%s'" % target_exe,
+        "$log = '%s'" % logfile,
         "$old = %d" % pid,
+        "function Write-Log($m) { Add-Content -LiteralPath $log -Value ('[' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '] ' + $m) -Encoding UTF8 }",
+        "Write-Log ('回退脚本启动：目标 ' + $dst)",
         "# 等旧程序退出（最多 30 秒）",
         "for ($i = 0; $i -lt 60; $i++) {",
         "    if (-not (Get-Process -Id $old -ErrorAction SilentlyContinue)) { break }",
         "    Start-Sleep -Milliseconds 500",
         "}",
-        "# 覆盖时可能还被占用，重试几次",
-        "for ($i = 0; $i -lt 20; $i++) {",
+        "$ok = $false",
+        "$size = (Get-Item -LiteralPath $new).Length",
+        "# 覆盖时可能还被占用，重试 30 次（共 15 秒）",
+        "for ($i = 0; $i -lt 30; $i++) {",
         "    Copy-Item -LiteralPath $new -Destination $dst -Force",
-        "    if ($?) { break }",
+        "    if ($?) {",
+        "        if ((Get-Item -LiteralPath $dst).Length -eq $size) { $ok = $true; break }",
+        "    }",
         "    Start-Sleep -Milliseconds 500",
         "}",
-        "Start-Process -FilePath $dst",
-        "Remove-Item -LiteralPath $new -Force",
+        "if ($ok) {",
+        "    Write-Log ('覆盖成功，启动新版 ' + $dst)",
+        "    Start-Process -FilePath $dst",
+        "    Remove-Item -LiteralPath $new -Force",
+        "} else {",
+        "    Write-Log '覆盖失败：目标仍被占用或没有写入权限（可能被杀毒软件拦截）'",
+        "}",
         "",
     ]
     return "\r\n".join(lines)
+
+
+def _spawn_finisher(new_exe, target_exe):
+    """让下载好的新版 exe 自己完成替换（带 --finish-update 参数）。
+
+    优点：不经过 PowerShell / cmd，少一层被杀软拦截的机会，也不需要批次脚本。
+    返回 (ok, 错误说明)。
+    """
+    try:
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen(
+            [new_exe, "--finish-update", target_exe, str(os.getpid())],
+            creationflags=flags,
+            close_fds=True,
+            cwd=os.path.dirname(new_exe) or None,
+        )
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)[:200]
+
+
+def _spawn_ps_fallback(new_exe, target_exe):
+    """回退：PowerShell 脚本。返回 (ok, 错误说明)。"""
+    try:
+        script = build_replace_script(new_exe, target_exe)
+        path = os.path.join(tempfile.gettempdir(), "MultiAIDebate-update.ps1")
+        with open(path, "w", encoding="utf-8-sig", newline="\r\n") as fh:
+            fh.write(script)
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        subprocess.Popen(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path],
+            creationflags=flags,
+            close_fds=True,
+        )
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)[:200]
 
 
 def apply_downloaded(target_exe=None):
@@ -531,20 +697,170 @@ def apply_downloaded(target_exe=None):
     if not can_self_update():
         return False, "网页版不能自动替换程序文件，请到 Release 页面下载新版"
     target = target_exe or sys.executable
-    try:
-        script = build_replace_script(state["path"], target)
-        path = os.path.join(tempfile.gettempdir(), "MultiAIDebate-update.ps1")
-        with open(path, "w", encoding="utf-8-sig", newline="\r\n") as fh:
-            fh.write(script)
-        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        subprocess.Popen(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path],
-            creationflags=flags,
-            close_fds=True,
-        )
-    except Exception as exc:
-        return False, "启动升级脚本失败：%s" % exc
+    src = str(state["path"])
+    log_line("准备升级：新版=%s（%s 字节）→ 目标=%s" % (src, os.path.getsize(src), target))
+
+    # 先确认目标能写：写不了（装在 Program Files 或被杀软保护）就别白折腾，直接说清楚
+    if os.path.exists(target) and not _can_write_target(target):
+        # 旧程序自己还在跑，此时本来就会占用；只有连目录都新建不了才算真没权限
+        d = os.path.dirname(target) or "."
+        try:
+            probe = os.path.join(d, ".wb_probe_%d" % os.getpid())
+            with open(probe, "wb") as fh:
+                fh.write(b"x")
+            os.remove(probe)
+        except OSError:
+            msg = "程序所在目录没有写入权限，无法自动替换。请手动把新版覆盖过去：%s → %s" % (src, target)
+            log_line(msg)
+            return False, msg
+
+    ok, err = _spawn_finisher(src, target)
+    if ok:
+        log_line("已让新版自己完成替换（--finish-update）")
+        return True, ""
+    log_line("启动新版替换进程失败：%s，改用 PowerShell 兜底" % err)
+    ok2, err2 = _spawn_ps_fallback(src, target)
+    if not ok2:
+        msg = "启动升级程序失败：%s" % (err2 or err)
+        log_line(msg)
+        return False, msg
+    log_line("已启动 Powershell 兜底脚本")
     return True, ""
+
+
+def finish_update(target_exe, old_pid="", src=None):
+    """由新版 exe 自己执行：等旧进程退出 → 覆盖目标 exe → 启动新版。
+
+    返回 0 成功；非 0 失败（失败会弹系统提示框写清手动怎么处理，并保留文件不删）。
+    src 默认是当前运行的程序文件（打包后就是新版 exe 自身），仅供测试指定。
+    """
+    dst = str(target_exe or "")
+    src = str(src) if src else (sys.executable if is_frozen() else os.path.abspath(__file__))
+    log_line("替换进程启动：新版=%s 目标=%s 旧pid=%s" % (src, dst, old_pid))
+    if not dst:
+        log_line("替换失败：没给目标路径")
+        return 2
+    try:
+        pid = int(str(old_pid or "0"))
+    except Exception:
+        pid = 0
+
+    # 1) 等旧进程退出、且目标文件不再被占用（最多 60 秒）
+    deadline = time.time() + 60
+    writable = False
+    while time.time() < deadline:
+        if pid and _pid_alive(pid):
+            time.sleep(0.3)
+            continue
+        if _can_write_target(dst):
+            writable = True
+            break
+        time.sleep(0.3)
+    if not writable:
+        log_line("替换失败：等旧程序退出/解除占用超时（60 秒）")
+        _notify("自动升级没完成：旧程序还在占用，或没有写入权限。\n\n请先完全退出旧程序，再把下面这个文件：\n%s\n复制覆盖到：\n%s" % (src, dst))
+        return 1
+
+    # 2) 复制自身到同目录的 .new，校验后再换上去
+    tmp = dst + ".new"
+    bak = dst + ".bak"
+    try:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        shutil.copy2(src, tmp)
+        if _sha256_file(tmp) != _sha256_file(src):
+            raise RuntimeError("复制后校验不一致")
+    except Exception as exc:
+        log_line("替换失败（复制到临时文件）：%s" % exc)
+        _notify("自动升级没完成：%s\n\n请手动把下面这个文件：\n%s\n复制覆盖到：\n%s" % (exc, src, dst))
+        return 1
+
+    try:
+        if os.path.isfile(dst):
+            try:
+                if os.path.exists(bak):
+                    os.remove(bak)
+                shutil.copy2(dst, bak)  # 留一份旧版备份，新版起不来时可改名恢复
+            except Exception:
+                pass
+        last = None
+        for _ in range(30):
+            try:
+                os.replace(tmp, dst)
+                last = None
+                break
+            except OSError as exc:
+                last = exc
+                time.sleep(0.5)
+        if last is not None:
+            raise last
+    except Exception as exc:
+        log_line("替换失败（覆盖目标）：%s" % exc)
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        _notify("自动升级没完成：目标文件写不进去（%s）。\n\n可能被安全软件拦截了。请手动把下面这个文件：\n%s\n复制覆盖到：\n%s" % (exc, src, dst))
+        return 1
+
+    log_line("已覆盖目标：%s" % dst)
+
+    # 3) 启动新版
+    try:
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen([dst], cwd=os.path.dirname(dst) or None, creationflags=flags, close_fds=True)
+        log_line("已启动新版：%s" % dst)
+    except Exception as exc:
+        log_line("替换成功但启动新版失败：%s" % exc)
+        _notify("已经更新到新版，但自动打开失败，请手动双击打开：\n%s" % dst)
+        return 1
+
+    # 4) 清理备份（新版已起来，出问题也能重新下载）
+    try:
+        if os.path.exists(bak):
+            os.remove(bak)
+    except OSError:
+        pass
+    return 0
+
+
+def finish_update_from_args(argv):
+    """desktop.py 的 --finish-update 入口。不是这个模式返回 None。"""
+    args = list(argv or [])
+    if "--finish-update" not in args:
+        return None
+    i = args.index("--finish-update")
+    rest = args[i + 1:]
+    dst = rest[0] if len(rest) > 0 else ""
+    pid = rest[1] if len(rest) > 1 else ""
+    return finish_update(dst, pid)
+
+
+def cleanup_update_leftovers():
+    """启动时收拾上一次升级留下的东西：旧版备份、临时下载的 exe（正在用的除外）。"""
+    try:
+        exe = sys.executable if is_frozen() else ""
+        if exe:
+            bak = exe + ".bak"
+            if os.path.isfile(bak):
+                try:
+                    os.remove(bak)
+                except OSError:
+                    pass
+        update_dir = os.path.join(tempfile.gettempdir(), "MultiAIDebate-update")
+        if os.path.isdir(update_dir):
+            for name in os.listdir(update_dir):
+                p = os.path.join(update_dir, name)
+                if exe and os.path.normcase(os.path.abspath(p)) == os.path.normcase(os.path.abspath(exe)):
+                    continue
+                try:
+                    if os.path.isfile(p):
+                        os.remove(p)
+                except OSError:
+                    pass
+    except Exception:
+        pass
 
 
 def reset_cache():

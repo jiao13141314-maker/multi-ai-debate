@@ -270,12 +270,26 @@ def main():
         print("%s %s" % (APP_TITLE, VERSION))
         return 0
 
+    # 收拾上一次升级留下的旧版备份 / 临时下载文件（失败也不影响启动）
+    try:
+        from app import update as _upd
+
+        _upd.cleanup_update_leftovers()
+    except Exception:
+        pass
+
     if "--uninstall" in argv:
         # 控制面板 / 360 软件管家的 UninstallString 走这里：
         # 确认 → 生成并启动清理脚本 → 本进程退出，由脚本删掉 exe/快捷方式/注册表
         from app import uninstall
 
         return uninstall.run_cli(argv)
+
+    if "--finish-update" in argv:
+        # 新版 exe 被上一次升级拉起：等旧进程退出 → 覆盖旧 exe → 启动新版，不建窗口
+        from app import update as updater
+
+        return updater.finish_update_from_args(argv) or 0
 
     if "--selftest" in argv:
         return run_selftest()

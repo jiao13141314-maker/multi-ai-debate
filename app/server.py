@@ -276,11 +276,18 @@ async def api_update_apply(request: Request):
         return JSONResponse({"error": str(exc)}, status_code=400)
     ok, msg = update.apply_downloaded()
     if not ok:
+        update.log_line("升级请求被拒绝：%s" % msg)
         return JSONResponse({"error": msg}, status_code=400)
     if getattr(sys, "frozen", False):
-        # 让响应先发出去，再退出进程；替换脚本会等本进程退出后覆盖 exe 并启动新版
+        # 让响应先发出去，再退出进程；新版进程会等本进程退出后覆盖 exe 并启动新版
         threading.Timer(0.8, lambda: os._exit(0)).start()
-    return {"ok": True, "restarting": True}
+    return {"ok": True, "restarting": True, "log": update.log_path()}
+
+
+@app.get("/api/update/log")
+def api_update_log():
+    """最近一次升级的日志（界面「升级日志」按钮用）。"""
+    return {"path": update.log_path(), "text": update.read_log()}
 
 
 @app.get("/api/state")

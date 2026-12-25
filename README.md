@@ -15,7 +15,7 @@ multi-ai-debate/
 │   ├── usage.py         token 用量统计/费用换算、各服务商余额查询
 │   ├── export.py        会话导出 Markdown
 │   ├── version.py       版本号与 GitHub 更新源（唯一来源）
-│   ├── update.py        版本检测（GitHub Releases）/ 下载校验 / 自替换脚本
+│   ├── update.py        版本检测（GitHub Releases）/ 下载校验 / 自替换（--finish-update）+ 升级日志
 │   ├── uninstall.py     卸载：确认、清理脚本、注册表键约定
 │   └── static/          界面（网页版与桌面版共用）：index.html / style.css / app.js / app.png|ico
 ├── desktop.py           Windows 程序版入口：内置 uvicorn + pywebview 原生窗口
@@ -164,19 +164,20 @@ python app/server.py --host 0.0.0.0 --port 8000 --token 你的口令
 
 **版本从哪来**：`app/version.py` 里的 `VERSION`（唯一来源，界面、安装器、卸载登记、打包脚本都读它）与 `UPDATE_REPO`（默认 `jiao13141314-maker/multi-ai-debate`）。更新检查读 GitHub 的 `releases/latest`，升级包取 Release 附件 `MultiAIDebate.exe`。
 
-**界面上怎么用**：顶栏右上角有版本号按钮（如 `v1.4.2`），点开是「关于与更新」：
+**界面上怎么用**：顶栏右上角有版本号按钮（如 `v1.4.3`），点开是「关于与更新」：
 
 - 启动后静默查一次（服务端缓存 5 分钟），有新版本时版本号右上角亮红点，并弹一条不会打断操作的提示；
 - 弹窗里可点「检查更新」（`?force=1` 绕过缓存），会列出新版本号、发布时间、更新说明与附件；
-- **安装版（打包后的 exe）**：点「下载并升级」→ 后台下载 + sha256 校验 → 生成临时 PowerShell 脚本，等本进程退出后覆盖 `MultiAIDebate.exe` 并自动重启；
+- **安装版（打包后的 exe）**：点「下载并升级」→ 后台下载 + sha256 校验 → 让**下载好的新版 exe 自己**接替（拉起 `新版exe --finish-update <目标> <旧pid>`）：等旧进程退出 → 复制到同目录 `.new` 并校验哈希 → 留一份 `.bak` 备份后换上去 → 启动新版 → 清掉备份与临时文件。全程不经过 PowerShell/cmd（旧做法容易被安全软件静默拦截，表现就是「提示重启但没重启、还是旧版」），每一步都写进 `%APPDATA%\MultiAIDebate\update.log`；只有在新版进程拉不起来时才回退到改进后的 PowerShell 脚本。失败会弹系统提示框写明「手动把哪个文件复制到哪」，并保留新版文件不删；
 - **网页版/源码运行**：不能替换正在运行的程序，按钮变成「下载新版」，直接打开 Release 附件或发布页；
+- **升级日志**：更新区多一个「升级日志」按钮，点开显示最近一次升级的每一步（准备 → 覆盖 → 启动 / 失败原因），出问题直接把这段发出来就能定位；接口 `GET /api/update/log`。
 - **更新源可自选、可加多个自己的源**（像 API 地址那样）：输入框右侧「选更新源 ▾」弹出可搜索面板，列出「内置源（官方默认仓库）」与「我的源（自己加的）」；面板上方搜索框里粘贴 `owner/repo` 或 GitHub 链接会直接出现「＋ 添加并使用」，点一下加入「我的源」并切换过去；每个自定义源右侧有 × 可移除（移除的正好是当前选中源时自动回落到官方源）；末项「手动填写…」仍可直接手填 + 点「保存」。设置存在 `settings.update_sources`（最多 10 个）与 `settings.update_repo`（当前选中）。
 - **自动选最快的源**（`settings.update_auto`，默认开）：「自动选最快的源」勾上后，每次检查更新/下载都会把候选源（当前选中 + 我的源）并发测速，取「能拿到版本且最快」的那个；它挂了会自动换下一个可用的源；只有 1 个源时等价于原来的行为。全部源都不可用时把每个源的失败原因合并提示。检查结果那一行会标注「来源 owner/repo（自动选最快 N ms，共测 N 个源）」。
 - **镜像加速**（`settings.update_mirror`，默认开）：内置 3 个 GitHub 反代镜像 —— `gh-proxy.com`、`ghproxy.monkeyray.net`（都能反代接口 + 加速下载）、`ghproxy.net`（只加速下载）。开启后每次检查/测速都按「仓库 × 镜像」并发比较（直连也参与），自动选最快的那个；某个镜像挂了换下一个，全挂回退官方直连；下载时依次试「选中的镜像 → 其它镜像 → 官方直连」，文件仍按附件 sha256 校验。界面「自动选最快的源」旁边多一个「镜像加速」勾选框，测速列表每行右侧会标出用的是哪个镜像；检查结果行会写「来源 owner/repo · 镜像 gh-proxy.com（自动选最快 N ms，共测 N 个源）」。镜像都是第三方免费服务、随时可能失效，所以只当候选、不会写死。
 - **测速**：点「测速」调 `POST /api/update/probe`，把每个（源 × 镜像）的连通状态、耗时（毫秒）、最新版本号或错误列出来，并标出「最快」；没有开启自动选源时会额外提示仍只用当前选中的源。
 - 任何失败（断网、仓库没发版、接口限流、没有 exe 附件、校验不过）都只给中文原因，不会假装升级成功。
 
-接口：`GET /api/version`（含 `default_repo` / `selected` / `sources` / `auto` / `mirror` / `mirrors`）、`GET /api/update/sources`、`POST /api/update/probe`、`GET /api/update/check?force=1`、`POST /api/update/download`（服务端自己再从 GitHub 取附件地址，不接受前端传 URL；自动模式下由服务端决定用哪个源）、`GET /api/update/progress`、`POST /api/update/apply`。下载状态在内存里，同一时刻只允许一个下载。
+接口：`GET /api/version`（含 `default_repo` / `selected` / `sources` / `auto` / `mirror` / `mirrors`）、`GET /api/update/sources`、`POST /api/update/probe`、`GET /api/update/check?force=1`、`POST /api/update/download`（服务端自己再从 GitHub 取附件地址，不接受前端传 URL；自动模式下由服务端决定用哪个源）、`GET /api/update/progress`、`POST /api/update/apply`、`GET /api/update/log`。下载状态在内存里，同一时刻只允许一个下载。
 
 **卸载（控制面板 / 360 软件管家可识别）**：
 
@@ -238,12 +239,16 @@ python tests/mirror_test.py
 #     不误伤其他服务商、静默读取模型、401 三种报错文案、非流式与流式端到端）
 python tests/workbuddy_ck_test.py
 
-# 16) 桌面壳验证：自检内置后端 + Linux 下用虚拟显示器跑真实窗口并截图
+# 16) 自替换升级（32 项；含新版自替换覆盖·备份·启动、旧进程等待、不可写/启动失败的提示、
+#     --finish-update 参数解析、日志读写与只取尾部、回退脚本健壮性、启动清理）
+python tests/update_apply_test.py
+
+# 17) 桌面壳验证：自检内置后端 + Linux 下用虚拟显示器跑真实窗口并截图
 DEBATE_DATA_DIR=/tmp/debate_desktop python desktop.py --selftest
 xvfb-run -a -s "-screen 0 1400x900x24" python desktop.py   # 需 pywebview + Qt/GTK
 ```
 
-全部测试合计 525 项（接口 32 + 主界面 23 + 补充界面 14 + 修复回归 40 + 用量界面 16 + 外观与通道 64 + 性能 19 + 安装向导 56 + 版本/升级/卸载 98 + 服务商预设与 WorkBuddy 41 + 更新源多选与自动选源 53 + 镜像加速 31 + WorkBuddy 密钥直连 38），当前全部通过。`tests/installer_test.py` 自己会用 `xvfb-run` 重开虚拟显示器，不需要先起服务器。
+全部测试合计 557 项（接口 32 + 主界面 23 + 补充界面 14 + 修复回归 40 + 用量界面 16 + 外观与通道 64 + 性能 19 + 安装向导 56 + 版本/升级/卸载 98 + 服务商预设与 WorkBuddy 41 + 更新源多选与自动选源 53 + 镜像加速 31 + WorkBuddy 密钥直连 38 + 自替换升级 32），当前全部通过。`tests/installer_test.py` 自己会用 `xvfb-run` 重开虚拟显示器，不需要先起服务器。
 
 桌面壳已实测（Linux/Xvfb，截图见 `tests/shots/desktop_window.png`）：`desktop.py` 起独立窗口、窗口内渲染同一份聊天界面、无地址栏与标签页、窗口 ID 可被 `xdotool` 找到、`--selftest` 返回 0；Windows 上同一路径改用 WebView2 渲染，未在本环境验证。
 

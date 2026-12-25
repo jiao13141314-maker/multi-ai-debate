@@ -2542,6 +2542,17 @@
     });
     $("#btnDownloadUpdate").addEventListener("click", startDownload);
     $("#btnOpenRelease").addEventListener("click", openRelease);
+    var ulog = $("#btnUpdateLog");
+    if (ulog) ulog.addEventListener("click", function () {
+      var box = $("#updateLogBox");
+      if (!box) return;
+      if (!box.classList.contains("hidden")) { box.classList.add("hidden"); ulog.textContent = "升级日志"; return; }
+      api("GET", "/api/update/log").then(function (res) {
+        box.textContent = (res.text || "").trim() || "还没有升级记录（只有点过「下载并升级」才会有）。";
+        box.classList.remove("hidden");
+        ulog.textContent = "收起日志";
+      }).catch(function (err) { toast((err && err.message) || "读取日志失败"); });
+    });
     $("#btnAppear").addEventListener("click", openAppear);
     $("#btnCloseAppear").addEventListener("click", closeAppear);
     $("#btnCloseAppear2").addEventListener("click", closeAppear);
