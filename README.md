@@ -11,6 +11,7 @@ multi-ai-debate/
 │   ├── debate.py        辩论引擎：步骤化流程、流式、暂停继续、重试降级、规则收敛
 │   ├── llm.py           OpenAI 兼容调用：流式解析、错误分类、重试/429 退避、密钥打码
 │   ├── store.py         本机配置与会话持久化、角色校验、用量账本
+│   ├── providers.py     常用服务商预设（API 地址可选列表）、本机网关扫描、模型列表读取
 │   ├── usage.py         token 用量统计/费用换算、各服务商余额查询
 │   ├── export.py        会话导出 Markdown
 │   ├── version.py       版本号与 GitHub 更新源（唯一来源）
@@ -20,7 +21,7 @@ multi-ai-debate/
 ├── desktop.py           Windows 程序版入口：内置 uvicorn + pywebview 原生窗口
 ├── build/windows/       app.spec（PyInstaller）、build_windows.bat（打包+调起安装向导）、install_windows.bat（只装/换目录）、installer_gui.py（图形安装向导）、register_app.ps1（写卸载登记）、create_shortcuts.ps1、app.ico
 ├── .github/workflows/   build-windows.yml（推 tag 或手动触发，在 Windows runner 上出 exe）
-├── tests/               mock_llm.py（假 OpenAI 服务，含流式 usage 与余额接口）、api_test.py、ui_test.py、ui_extra_test.py、fix_test.py、usage_ui_test.py、look_test.py、perf_test.py、installer_test.py、update_test.py、mock_github.py、shots/
+├── tests/               mock_llm.py（假 OpenAI 服务，含流式 usage 与余额接口）、api_test.py、ui_test.py、ui_extra_test.py、fix_test.py、usage_ui_test.py、look_test.py、perf_test.py、installer_test.py、update_test.py、providers_test.py、mock_github.py、shots/
 ├── requirements.txt     网页版依赖
 └── requirements-win.txt 程序版额外依赖（pywebview、pyinstaller）
 ```
@@ -96,6 +97,11 @@ python app/server.py --host 0.0.0.0 --port 8000 --token 你的口令
 - 「复制一份」可快速建同平台角色；「删除」后需点「保存并检测」。
 - API Key 输入框默认圆点，点「显示」才明文；保存后界面只回传掩码，日志/报错/导出均不含密钥。
 - 保存后自动并行试连：成功绿点「已连接（延迟 N ms）」；失败红点「未连接 · 原因」（密钥错误 / 地址不通 / 模型不存在 / 超时 / 请求被限流 / 配置不完整）；有「重新检测」与「重新检测全部」。
+- **API 地址可选列表**（`app/providers.py` + `GET /api/providers`）：`base_url` 右侧「常用服务 ▾」弹出可搜索面板，按「本机网关 / 国内服务 / 海外服务」分组列出 15 个常用入口（WorkBuddy 本机网关、Ollama、LM Studio、腾讯云 TokenHub、腾讯混元、DeepSeek、月之暗面 Kimi、阿里云百炼、智谱 GLM、硅基流动、火山引擎方舟、MiniMax、OpenAI、OpenRouter、Groq），选中即回填地址、显示该家的取 Key 位置与建议模型（可点 chip 填入）；末项「自定义地址…」保持手填能力。
+- **调用 WorkBuddy**：WorkBuddy 客户端本身不提供 OpenAI 兼容的个人 API，需要本机跑社区网关插件（DSH 的 `dsh-connect-workbuddy` 一类，把 WorkBuddy 账号转成 `http://127.0.0.1:端口/v1`），再在角色里选「WorkBuddy 本机网关（DSH）」，Key 填网关页面的 API Key（常见 `wbg-` 开头，未校验可留空）、模型名点「读取模型」从 `/v1/models` 里选。消耗的是 WorkBuddy 账号积分。
+- **扫描本机网关**：面板顶部「扫描本机网关」调 `POST /api/providers/detect-local`，并发探测 127.0.0.1 上 9055 / 9056 / 8790 / 8787 / 8317（WorkBuddy 网关）、11434（Ollama）、1234（LM Studio）的 `/models`，命中的直接列出来点一下就填入；没命中会提示去启动网关或手填。
+- **读取模型**：模型名右侧「读取模型」调 `POST /api/providers/models`（`GET {base_url}/models`，密钥框留空时用已保存的密钥），把返回的模型 ID 列成下拉直接选；地址不可达 / Key 无效 / 不支持该接口都会给出明确原因。
+- 输入/输出单价的含义：填该模型在服务商处的**每百万 tokens 价格**，程序据此把 token 用量换算成金额；填 0 或留空就只统计 token 不算钱，不会编造金额。
 
 ## 用量、费用与余额
 
@@ -157,7 +163,7 @@ python app/server.py --host 0.0.0.0 --port 8000 --token 你的口令
 
 **版本从哪来**：`app/version.py` 里的 `VERSION`（唯一来源，界面、安装器、卸载登记、打包脚本都读它）与 `UPDATE_REPO`（默认 `jiao13141314-maker/multi-ai-debate`）。更新检查读 GitHub 的 `releases/latest`，升级包取 Release 附件 `MultiAIDebate.exe`。
 
-**界面上怎么用**：顶栏右上角有版本号按钮（如 `v1.2.0`），点开是「关于与更新」：
+**界面上怎么用**：顶栏右上角有版本号按钮（如 `v1.3.0`），点开是「关于与更新」：
 
 - 启动后静默查一次（服务端缓存 5 分钟），有新版本时版本号右上角亮红点，并弹一条不会打断操作的提示；
 - 弹窗里可点「检查更新」（`?force=1` 绕过缓存），会列出新版本号、发布时间、更新说明与附件；
@@ -214,12 +220,15 @@ python tests/installer_test.py
 #     含 semver 比较、缓存、下载 sha256 校验、404/限流/无附件降级、更新源校验、界面弹窗（明暗两套）
 python tests/update_test.py
 
-# 12) 桌面壳验证：自检内置后端 + Linux 下用虚拟显示器跑真实窗口并截图
+# 12) 常用服务商预设与 WorkBuddy 接入（40 项：预设接口结构、读取模型列表/复用已存密钥/错误分支、本机扫描、界面面板分组·搜索·回填·建议模型·读取模型·Esc 与点击外关闭、深色截图）
+TEST_BASE=http://127.0.0.1:8000 MOCK_BASE=http://127.0.0.1:18081/v1 python tests/providers_test.py
+
+# 13) 桌面壳验证：自检内置后端 + Linux 下用虚拟显示器跑真实窗口并截图
 DEBATE_DATA_DIR=/tmp/debate_desktop python desktop.py --selftest
 xvfb-run -a -s "-screen 0 1400x900x24" python desktop.py   # 需 pywebview + Qt/GTK
 ```
 
-全部测试合计 362 项（接口 32 + 主界面 23 + 补充界面 14 + 修复回归 40 + 用量界面 16 + 外观与通道 64 + 性能 19 + 安装向导 56 + 版本/升级/卸载 98），当前全部通过。`tests/installer_test.py` 自己会用 `xvfb-run` 重开虚拟显示器，不需要先起服务器。
+全部测试合计 402 项（接口 32 + 主界面 23 + 补充界面 14 + 修复回归 40 + 用量界面 16 + 外观与通道 64 + 性能 19 + 安装向导 56 + 版本/升级/卸载 98 + 服务商预设与 WorkBuddy 40），当前全部通过。`tests/installer_test.py` 自己会用 `xvfb-run` 重开虚拟显示器，不需要先起服务器。
 
 桌面壳已实测（Linux/Xvfb，截图见 `tests/shots/desktop_window.png`）：`desktop.py` 起独立窗口、窗口内渲染同一份聊天界面、无地址栏与标签页、窗口 ID 可被 `xdotool` 找到、`--selftest` 返回 0；Windows 上同一路径改用 WebView2 渲染，未在本环境验证。
 

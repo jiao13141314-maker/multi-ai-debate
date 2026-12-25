@@ -26,6 +26,7 @@
     updateInfo: null,
     hasNew: false,
     dlTimer: null,
+    providers: null,
     token: localStorage.getItem("debate_token") || ""
   };
 
@@ -902,6 +903,294 @@
     }).catch(function (err) { toast(err.message || "导出失败"); });
   }
 
+  /* -------------------- 服务商预设（API 地址可选列表） -------------------- */
+
+  var provPop = null;
+  var provTarget = null; // { card, idx }
+  var provScanResults = [];
+
+  function presetFor(base) {
+    var b = String(base || "").trim().replace(/\/+$/, "").toLowerCase();
+    if (!b) return null;
+    var list = S.providers || [];
+    for (var i = 0; i < list.length; i++) {
+      if (String(list[i].base_url || "").toLowerCase().replace(/\/+$/, "") === b) return list[i];
+    }
+    return null;
+  }
+
+  function isModelFromPresets(model) {
+    var m = String(model || "").trim().toLowerCase();
+    if (!m) return false;
+    var list = S.providers || [];
+    for (var i = 0; i < list.length; i++) {
+      var ms = list[i].models || [];
+      for (var j = 0; j < ms.length; j++) {
+        if (String(ms[j]).toLowerCase() === m) return true;
+      }
+    }
+    return false;
+  }
+
+  function providerHintHtml(base) {
+    var p = presetFor(base);
+    if (!p) return { tag: "", html: "" };
+    var html = esc(p.note || "");
+    if (p.models && p.models.length) {
+      html += '<span class="prov-chips">建议模型：' + p.models.map(function (m) {
+        return '<button type="button" class="model-chip" data-model="' + esc(m) + '">' + esc(m) + "</button>";
+      }).join("") + "</span>";
+    }
+    return { tag: p.name, html: html };
+  }
+
+  function refreshProviderUi(card) {
+    if (!card) return;
+    var input = $(".f-base", card);
+    var base = input ? input.value : "";
+    var info = providerHintHtml(base);
+    var tag = $(".prov-tag", card);
+    var note = $(".prov-note", card);
+    if (tag) tag.textContent = info.tag ? ("· " + info.tag) : "";
+    if (note) {
+      if (info.html) { note.innerHTML = info.html; note.classList.remove("hidden"); }
+      else { note.innerHTML = ""; note.classList.add("hidden"); }
+    }
+    var p = presetFor(base);
+    var mi = $(".f-model", card);
+    if (mi) mi.placeholder = (p && p.models && p.models.length) ? p.models[0] : "模型名，如 gpt-4o-mini";
+  }
+
+  function closeProvPop() {
+    if (provPop) provPop.classList.add("hidden");
+    provTarget = null;
+  }
+
+  function ensureProvPop() {
+    if (provPop) return provPop;
+    provPop = document.createElement("div");
+    provPop.className = "prov-pop hidden";
+    provPop.id = "provPop";
+    provPop.innerHTML =
+      '<div class="prov-search-row"><input class="prov-search" placeholder="搜索服务商或地址，如 deepseek、127.0.0.1" spellcheck="false"></div>' +
+      '<div class="prov-scan-row">' +
+        '<button class="btn small prov-scan-btn" type="button">扫描本机网关</button>' +
+        '<span class="prov-scan-hint">自动查找 WorkBuddy / Ollama / LM Studio</span>' +
+      '</div>' +
+      '<div class="prov-list"></div>';
+    document.body.appendChild(provPop);
+    provPop.addEventListener("mousedown", function (e) { e.stopPropagation(); });
+    $(".prov-search", provPop).addEventListener("input", renderProvList);
+    $(".prov-search", provPop).addEventListener("keydown", function (e) {
+      if (e.key === "Escape") { closeProvPop(); return; }
+      if (e.key === "Enter") {
+        e.preventDefault();
+        var first = $(".prov-item", provPop);
+        if (first) pickProvItem(first);
+      }
+    });
+    $(".prov-scan-btn", provPop).addEventListener("click", scanLocalGateways);
+    $(".prov-list", provPop).addEventListener("click", function (e) {
+      var item = e.target.closest(".prov-item");
+      if (item) pickProvItem(item);
+    });
+    document.addEventListener("mousedown", function (e) {
+      if (!provPop || provPop.classList.contains("hidden")) return;
+      if (provPop.contains(e.target)) return;
+      if (e.target.closest && e.target.closest(".prov-btn")) return;
+      closeProvPop();
+    });
+    window.addEventListener("resize", function () { closeProvPop(); });
+    // Esc 关闭面板（捕获阶段拦下，避免同时把角色设置弹窗也关掉）
+    document.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape") return;
+      if (!provPop || provPop.classList.contains("hidden")) return;
+      e.stopPropagation();
+      e.preventDefault();
+      closeProvPop();
+    }, true);
+    return provPop;
+  }
+
+  function provMatches(p, kw) {
+    if (!kw) return true;
+    var hay = ((p.name || "") + " " + (p.base_url || "") + " " + (p.group || "") + " " + (p.id || "")).toLowerCase();
+    return kw.split(/\s+/).every(function (w) { return !w || hay.indexOf(w) >= 0; });
+  }
+
+  function renderProvList() {
+    if (!provPop) return;
+    var kw = ($(".prov-search", provPop).value || "").trim().toLowerCase();
+    var listEl = $(".prov-list", provPop);
+    var cur = "";
+    if (provTarget) {
+      var inp = $(".f-base", provTarget.card);
+      if (inp) cur = String(inp.value || "").trim().replace(/\/+$/, "").toLowerCase();
+    }
+    var html = "";
+    if (provScanResults.length && !kw) {
+      html += '<div class="prov-group">本机扫描结果</div>';
+      provScanResults.forEach(function (f) {
+        var isCur = String(f.base_url || "").replace(/\/+$/, "").toLowerCase() === cur;
+        var extra = f.auth_required ? " · 需要 Key" : ((f.models && f.models.length) ? " · " + f.models.length + " 个模型" : "");
+        html += '<div class="prov-item scanish' + (isCur ? " active" : "") + '" data-url="' + esc(f.base_url) + '" data-label="' + esc(f.label || "") + '">' +
+          '<div class="prov-item-name">' + esc(f.label || "本机服务") + ' <span class="prov-badge ok">已找到</span></div>' +
+          '<div class="prov-item-url">' + esc(f.base_url) + extra + '</div>' +
+        '</div>';
+      });
+    }
+    var groups = {};
+    var order = [];
+    (S.providers || []).forEach(function (p) {
+      if (!provMatches(p, kw)) return;
+      var g = p.group || "其他";
+      if (!groups[g]) { groups[g] = []; order.push(g); }
+      groups[g].push(p);
+    });
+    order.forEach(function (g) {
+      html += '<div class="prov-group">' + esc(g) + '</div>';
+      groups[g].forEach(function (p) {
+        var isCur = String(p.base_url || "").replace(/\/+$/, "").toLowerCase() === cur;
+        html += '<div class="prov-item' + (isCur ? " active" : "") + '" data-url="' + esc(p.base_url) + '" data-id="' + esc(p.id) + '" title="' + esc(p.note || "") + '">' +
+          '<div class="prov-item-name">' + esc(p.name) + (p.local ? ' <span class="prov-badge">本机</span>' : "") + '</div>' +
+          '<div class="prov-item-url">' + esc(p.base_url) + '</div>' +
+        '</div>';
+      });
+    });
+    if (!html) html = '<div class="prov-empty">没有匹配的服务商，可以直接在输入框里手填地址。</div>';
+    html += '<div class="prov-group">自定义</div>' +
+      '<div class="prov-item prov-custom" data-custom="1">' +
+        '<div class="prov-item-name">自定义地址…</div>' +
+        '<div class="prov-item-url">关掉列表，直接在输入框里填自己的 base_url</div>' +
+      '</div>';
+    listEl.innerHTML = html;
+  }
+
+  function pickProvItem(item) {
+    if (!provTarget) { closeProvPop(); return; }
+    var card = provTarget.card;
+    var idx = provTarget.idx;
+    var input = $(".f-base", card);
+    if (!input) { closeProvPop(); return; }
+    if (item.getAttribute("data-custom")) {
+      closeProvPop();
+      input.focus();
+      if (input.select) input.select();
+      return;
+    }
+    var url = item.getAttribute("data-url") || "";
+    if (url) {
+      var prevBase = input.value;
+      var mi = $(".f-model", card);
+      var curModel = mi ? String(mi.value || "").trim() : "";
+      input.value = url;
+      if (S.configRoles[idx]) S.configRoles[idx].base_url = url;
+      var p = presetFor(url);
+      // 换服务商时同步模型：用户没手动改过模型名，就用新服务商的示例模型（没有示例就先清空）
+      var touched = card.getAttribute("data-model-touched") === "1";
+      if (mi && url !== prevBase && !touched && (curModel || (p && p.models && p.models.length))) {
+        var nextModel = (p && p.models && p.models.length) ? p.models[0] : "";
+        mi.value = nextModel;
+        if (S.configRoles[idx]) S.configRoles[idx].model = nextModel;
+      }
+      var sel = $(".model-select", card);
+      if (sel) { sel.classList.add("hidden"); sel.innerHTML = ""; }
+      if (p) {
+        refreshProviderUi(card);
+      } else {
+        var tag = $(".prov-tag", card);
+        var note = $(".prov-note", card);
+        if (tag) tag.textContent = "";
+        if (note) {
+          note.innerHTML = "已填入本机扫描到的地址" + (item.classList.contains("scanish") && item.getAttribute("data-label") ? "（" + esc(item.getAttribute("data-label")) + "）" : "") +
+            "，可点「读取模型」确认能连通。";
+          note.classList.remove("hidden");
+        }
+        if (mi) mi.placeholder = "模型名，可点「读取模型」查看";
+      }
+    }
+    closeProvPop();
+  }
+
+  function openProvPop(btn, card, idx) {
+    ensureProvPop();
+    provTarget = { card: card, idx: idx };
+    provScanResults = [];
+    $(".prov-search", provPop).value = "";
+    $(".prov-scan-hint", provPop).textContent = "自动查找 WorkBuddy / Ollama / LM Studio";
+    renderProvList();
+    provPop.classList.remove("hidden");
+    var rect = btn.getBoundingClientRect();
+    var width = Math.min(Math.max(rect.width + 60, 400), window.innerWidth - 16);
+    var left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    provPop.style.width = width + "px";
+    provPop.style.left = left + "px";
+    provPop.style.top = "0px";
+    var h = Math.min(provPop.offsetHeight || 380, 400);
+    var below = window.innerHeight - rect.bottom - 12;
+    var top = below >= Math.min(h, 240) ? rect.bottom + 4 : Math.max(8, rect.top - h - 4);
+    provPop.style.top = top + "px";
+    var active = $(".prov-item.active", provPop);
+    if (active && active.scrollIntoView) active.scrollIntoView({ block: "nearest" });
+    var si = $(".prov-search", provPop);
+    setTimeout(function () { if (provPop && !provPop.classList.contains("hidden")) si.focus(); }, 30);
+  }
+
+  function scanLocalGateways() {
+    var btn = $(".prov-scan-btn", provPop);
+    var hint = $(".prov-scan-hint", provPop);
+    btn.disabled = true;
+    hint.textContent = "正在扫描本机常见端口…";
+    api("POST", "/api/providers/detect-local", {}).then(function (res) {
+      provScanResults = res.found || [];
+      btn.disabled = false;
+      if (provPop) {
+        if (!provScanResults.length) {
+          hint.textContent = "没发现本机网关：确认 WorkBuddy 网关已启动，或手动填写地址";
+        } else {
+          hint.textContent = "找到 " + provScanResults.length + " 个，点上面的条目即可填入";
+        }
+        renderProvList();
+      }
+    }).catch(function (err) {
+      btn.disabled = false;
+      if (hint) hint.textContent = "扫描失败：" + (err.message || "未知错误");
+    });
+  }
+
+  function fetchModels(idx) {
+    var card = $('#configList .role-card[data-idx="' + idx + '"]');
+    if (!card) return;
+    var base = ($(".f-base", card).value || "").trim();
+    if (!base) { toast("先填写或选择 API 地址"); return; }
+    var keyVal = ($(".f-key", card).value || "").trim();
+    var pay = { base_url: base, api_key: keyVal };
+    var rid = (S.configRoles[idx] || {}).id;
+    if (rid) pay.role_id = rid;
+    var btn = $(".model-btn", card);
+    btn.disabled = true;
+    btn.textContent = "读取中…";
+    api("POST", "/api/providers/models", pay).then(function (res) {
+      btn.disabled = false;
+      btn.textContent = "读取模型";
+      var models = res.models || [];
+      if (res.error) { toast("读取失败：" + res.error); return; }
+      if (!models.length) { toast("接口没有返回模型"); return; }
+      var sel = $(".model-select", card);
+      if (!sel) return;
+      sel.innerHTML = '<option value="">从 ' + models.length + ' 个模型里选择…</option>' +
+        models.map(function (m) { return '<option value="' + esc(m) + '">' + esc(m) + "</option>"; }).join("");
+      sel.classList.remove("hidden");
+      var cur = ($(".f-model", card).value || "").trim();
+      sel.value = cur && models.indexOf(cur) >= 0 ? cur : "";
+      toast("已读取 " + models.length + " 个模型");
+    }).catch(function (err) {
+      btn.disabled = false;
+      btn.textContent = "读取模型";
+      toast(err.message || "读取模型失败");
+    });
+  }
+
   /* ------------------------------ 角色设置 ------------------------------ */
 
   function connectionChip(r) {
@@ -921,6 +1210,7 @@
   }
 
   function renderConfig() {
+    closeProvPop();
     var list = $("#configList");
     if (!S.configRoles.length) {
       list.innerHTML = '<div class="role-card" style="text-align:center;color:#8a94a6;font-size:13px">还没有角色，点左下角「添加角色」。</div>';
@@ -936,6 +1226,9 @@
       var channelOpts =
         '<option value="api"' + (isPrompt ? "" : " selected") + '>API 直连</option>' +
         '<option value="prompt"' + (isPrompt ? " selected" : "") + '>在线接入（粘贴）</option>';
+      var pinfo = providerHintHtml(r.base_url);
+      var pres = presetFor(r.base_url);
+      var modelPh = (pres && pres.models && pres.models.length) ? pres.models[0] : "模型名，如 gpt-4o-mini";
       var avCls = "avatar" + (r.avatar_url ? " has-img" : "");
       var avInner = r.avatar_url
         ? '<img src="' + esc(avatarSrc(r.avatar_url)) + '" alt="">'
@@ -952,13 +1245,21 @@
           "</div>" +
           (isPrompt ? '<div class="prompt-note">在线接入：不调用 API、不填 Key、不消耗额度。轮到它发言时底部会弹出等待条，复制提示词到任意网页版 AI，再把回答贴回来。</div>' : "") +
           '<div class="role-fields' + (isPrompt ? " hidden" : "") + '">' +
-            '<div class="field"><label>API 地址 base_url（OpenAI 兼容）</label>' +
-              '<input class="f-base" value="' + esc(r.base_url || "") + '" placeholder="https://api.openai.com/v1" spellcheck="false"></div>' +
-            '<div class="field"><label>模型名</label>' +
-              '<input class="f-model" value="' + esc(r.model || "") + '" placeholder="gpt-4o-mini" spellcheck="false"></div>' +
-            '<div class="field"><label>输入单价（' + esc(S.unit || "元") + ' / 百万 tokens，可选）</label>' +
+            '<div class="field full"><label>API 地址 base_url（OpenAI 兼容）<span class="prov-tag">' + (pinfo.tag ? "· " + esc(pinfo.tag) : "") + '</span></label>' +
+              '<div class="base-row">' +
+                '<input class="f-base" value="' + esc(r.base_url || "") + '" placeholder="点右侧「常用服务」选，或直接填 https://api.openai.com/v1" spellcheck="false">' +
+                '<button class="prov-btn" type="button" title="从常用服务列表里选（可搜索，也可扫描本机网关）">常用服务 ▾</button>' +
+              '</div>' +
+              '<div class="prov-note' + (pinfo.html ? "" : " hidden") + '">' + pinfo.html + '</div></div>' +
+            '<div class="field full"><label>模型名</label>' +
+              '<div class="base-row">' +
+                '<input class="f-model" value="' + esc(r.model || "") + '" placeholder="' + esc(modelPh) + '" spellcheck="false">' +
+                '<button class="model-btn" type="button" title="向该地址请求 /models，列出可选模型">读取模型</button>' +
+              '</div>' +
+              '<select class="model-select hidden" title="接口返回的模型列表"></select></div>' +
+            '<div class="field"><label title="按 token 用量换算成金额：填该模型在服务商处的每百万 tokens 价格；填 0 就只统计 token、不算钱">输入单价（' + esc(S.unit || "元") + ' / 百万 tokens，可选）</label>' +
               '<input class="f-price-in" type="number" min="0" step="0.01" value="' + esc(r.price_in || 0) + '" placeholder="0"></div>' +
-            '<div class="field"><label>输出单价（' + esc(S.unit || "元") + ' / 百万 tokens，可选）</label>' +
+            '<div class="field"><label title="按 token 用量换算成金额：填该模型在服务商处的每百万 tokens 价格；填 0 就只统计 token、不算钱">输出单价（' + esc(S.unit || "元") + ' / 百万 tokens，可选）</label>' +
               '<input class="f-price-out" type="number" min="0" step="0.01" value="' + esc(r.price_out || 0) + '" placeholder="0"></div>' +
             '<div class="field full"><label>API Key</label><div class="key-wrap">' +
               '<input class="f-key" type="password" value="" placeholder="' + esc(keyPh) + '" autocomplete="off">' +
@@ -1017,6 +1318,7 @@
   }
   function closeConfig() {
     S.configOpen = false;
+    closeProvPop();
     $("#configMask").classList.add("hidden");
   }
 
@@ -2081,6 +2383,22 @@
         $("#saveHint").textContent = "已删除，记得点「保存并检测」";
         return;
       }
+      if (e.target.closest(".prov-btn")) {
+        e.stopPropagation();
+        openProvPop(e.target.closest(".prov-btn"), card, idx);
+        return;
+      }
+      if (e.target.closest(".model-btn")) { fetchModels(idx); return; }
+      if (e.target.closest(".model-chip")) {
+        var chipModel = e.target.closest(".model-chip").getAttribute("data-model") || "";
+        var minput = $(".f-model", card);
+        if (minput && chipModel) {
+          minput.value = chipModel;
+          S.configRoles[idx].model = chipModel;
+          card.setAttribute("data-model-touched", "1");
+        }
+        return;
+      }
       if (e.target.closest(".recheck-btn")) { recheckOne(idx); return; }
       if (e.target.closest(".av-clear")) { clearAvatar(idx); return; }
       if (e.target.closest(".avatar")) { pickAvatar(idx); return; }
@@ -2101,19 +2419,33 @@
         if (av && !av.classList.contains("has-img")) av.textContent = firstChar(e.target.value);
       }
       if (e.target.classList.contains("kind-select")) S.configRoles[idx].kind = e.target.value;
-      if (e.target.classList.contains("f-base")) S.configRoles[idx].base_url = e.target.value.trim();
-      if (e.target.classList.contains("f-model")) S.configRoles[idx].model = e.target.value.trim();
+      if (e.target.classList.contains("f-base")) {
+        S.configRoles[idx].base_url = e.target.value.trim();
+        refreshProviderUi(card);
+      }
+      if (e.target.classList.contains("f-model")) {
+        S.configRoles[idx].model = e.target.value.trim();
+        card.setAttribute("data-model-touched", "1");
+      }
       if (e.target.classList.contains("f-price-in")) S.configRoles[idx].price_in = parseFloat(e.target.value) || 0;
       if (e.target.classList.contains("f-price-out")) S.configRoles[idx].price_out = parseFloat(e.target.value) || 0;
       if (e.target.classList.contains("f-key")) S.configRoles[idx].api_key = e.target.value.trim();
     });
 
-    // 接入方式切换（切换后重绘卡片）
+    // 接入方式切换（切换后重绘卡片）；模型下拉选择
     $("#configList").addEventListener("change", function (e) {
-      if (!e.target.classList.contains("channel-select")) return;
       var card = e.target.closest(".role-card");
       if (!card || !card.getAttribute("data-idx")) return;
       var idx = parseInt(card.getAttribute("data-idx"), 10);
+      if (e.target.classList.contains("model-select")) {
+        if (!e.target.value) return;
+        var mi = $(".f-model", card);
+        if (mi) mi.value = e.target.value;
+        S.configRoles[idx].model = e.target.value;
+        card.setAttribute("data-model-touched", "1");
+        return;
+      }
+      if (!e.target.classList.contains("channel-select")) return;
       S.configRoles[idx].channel = e.target.value;
       renderConfig();
     });
@@ -2154,9 +2486,20 @@
 
   /* ------------------------------ 启动 ------------------------------ */
 
+  function loadProviders() {
+    return api("GET", "/api/providers").then(function (res) {
+      S.providers = res.presets || [];
+      if (S.configOpen) {
+        // 配置面板开着时只刷新提示文字，不重建输入框（避免吃掉正在输入的内容）
+        $$(".role-card", $("#configList")).forEach(refreshProviderUi);
+      }
+    }).catch(function () { S.providers = S.providers || []; });
+  }
+
   function boot() {
     takeTokenFromUrl();
     bindEvents();
+    loadProviders();
     typeTimer = setInterval(tickTypewriter, 40);
     if (window.matchMedia) {
       var mq = window.matchMedia("(prefers-color-scheme: dark)");

@@ -22,12 +22,12 @@ from fastapi.staticfiles import StaticFiles
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from app import llm, update, usage, version as appver
+    from app import llm, providers, update, usage, version as appver
     from app.debate import DebateEngine
     from app.export import build_markdown, safe_filename
     from app.store import DEFAULT_CHARS, MAX_ROUNDS, Store, data_dir, now_iso, wallpaper_file
 else:
-    from . import llm, update, usage, version as appver
+    from . import llm, providers, update, usage, version as appver
     from .debate import DebateEngine
     from .export import build_markdown, safe_filename
     from .store import DEFAULT_CHARS, MAX_ROUNDS, Store, data_dir, now_iso, wallpaper_file
@@ -209,6 +209,46 @@ async def api_update_apply(request: Request):
 def api_state(session_id: str = "", after: str = ""):
     """轮询用状态接口。after=最后一条消息 id 时只回传增量消息（客户端合并）。"""
     return _session_payload(session_id or None, after=after or None)
+
+
+# ---------------- 服务商预设（API 地址下拉列表 / 本机网关扫描） ----------------
+
+
+@app.get("/api/providers")
+def api_providers():
+    return {"presets": providers.presets()}
+
+
+@app.post("/api/providers/detect-local")
+def api_providers_detect_local():
+    """扫描本机常见端口（WorkBuddy 网关 / Ollama / LM Studio），返回可用的 base_url。"""
+    try:
+        found = providers.scan_local()
+    except Exception as exc:  # 扫描失败不影响手填
+        return {"found": [], "error": str(exc)[:200]}
+    return {"found": found}
+
+
+@app.post("/api/providers/models")
+async def api_providers_models(request: Request):
+    """读取某个 base_url 下的模型列表（GET /models），用于填模型名。"""
+    try:
+        body = await read_json_object(request)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    base_url = str(body.get("base_url") or "").strip()
+    api_key = str(body.get("api_key") or "").strip()
+    if not api_key and body.get("role_id"):
+        # 密钥框留空时用已保存的密钥去读模型列表（前端拿不到明文）
+        saved = store.get_role(str(body.get("role_id")))
+        if saved:
+            api_key = (saved.get("api_key") or "").strip()
+    if not base_url:
+        return JSONResponse({"error": "先填写 API 地址"}, status_code=400)
+    models, err = providers.list_models(base_url, api_key)
+    if err:
+        return {"models": [], "error": err}
+    return {"models": models, "error": ""}
 
 
 # ---------------- 角色 ----------------

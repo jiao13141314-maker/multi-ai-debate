@@ -332,8 +332,12 @@ def main():
     base = "http://127.0.0.1:%d" % srv_port
     procs = []
     try:
+        from app import version as _ver
+        mock_env = dict(os.environ)
+        # 「已是最新」分支的版本号跟随程序当前版本，升版本后不用改测试
+        mock_env["MOCK_CURRENT"] = _ver.VERSION
         mock = subprocess.Popen([sys.executable, os.path.join(HERE, "mock_github.py"), str(mock_port)],
-                                cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+                                cwd=ROOT, env=mock_env, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
         procs.append(mock)
         started_mock = wait_http("http://127.0.0.1:%d/" % mock_port)
         check("假 GitHub 服务启动", started_mock, mock_port)
