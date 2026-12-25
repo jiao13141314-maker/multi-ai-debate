@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>多AI辩论</title>
+  <link rel="icon" href="/static/app.png">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <header class="titlebar">
+    <div class="tb-left">
+      <div class="app-logo">辩</div>
+      <div class="tb-title">
+        <div class="tb-name">多AI辩论</div>
+        <div class="tb-sub" id="tbSub">本地多模型圆桌 · 轮流发言</div>
+      </div>
+    </div>
+    <div class="tb-progress" id="progress">未开始</div>
+    <div class="tb-actions">
+      <button class="tb-btn ghost tb-ver" id="btnAbout" title="关于与更新（点击检查新版本）">v—</button>
+      <button class="tb-btn ghost" id="btnExport">导出 MD</button>
+      <button class="tb-btn ghost" id="btnUsage">用量</button>
+      <button class="tb-btn ghost" id="btnAppear">外观</button>
+      <button class="tb-btn ghost" id="btnConfig">角色设置</button>
+      <button class="tb-btn" id="btnNewDebate">＋ 新建辩论</button>
+    </div>
+  </header>
+
+  <div class="main">
+    <aside class="sidebar">
+      <div class="side-head">历史会话 <span class="count" id="sessionCount">0</span></div>
+      <div class="session-list" id="sessionList"></div>
+      <div class="side-footer">
+        <button id="btnSideNew">＋ 新建辩论</button>
+      </div>
+    </aside>
+
+    <main class="chat">
+      <div class="members-bar" id="membersBar"></div>
+
+      <div class="chat-head">
+        <div class="chat-head-text">
+          <div class="chat-title" id="chatTitle">多AI辩论</div>
+          <div class="chat-sub" id="chatSub">选一个历史会话，或点「新建辩论」开始</div>
+        </div>
+        <div class="chat-usage" id="chatUsage" title="本场辩论的 token 消耗与估算费用，点顶栏「用量」查看明细"></div>
+      </div>
+
+      <div class="messages-wrap">
+        <div class="messages" id="messages"></div>
+        <button class="new-msg-pill hidden" id="newMsgPill">有新消息 ↓</button>
+      </div>
+
+      <div class="await-bar hidden" id="awaitBar">
+        <div class="await-head">
+          <span class="await-who" id="awaitWho"></span>
+          <span class="await-tip">复制提示词 → 粘到任意网页版 AI → 把回答贴回下面</span>
+          <button class="btn small" id="btnCopyAwait">复制提示词</button>
+          <button class="btn small ghost" id="btnSkipAwait">跳过这步</button>
+        </div>
+        <div class="await-preview" id="awaitPreview" title="点击查看完整提示词"></div>
+        <textarea id="awaitText" rows="2" placeholder="把 AI 的回答粘贴到这里，再点「提交回答」"></textarea>
+        <div class="await-foot">
+          <span class="await-hint" id="awaitHint">这一步由你手动粘贴，不消耗 API 额度</span>
+          <button class="btn primary small" id="btnSubmitAwait">提交回答</button>
+        </div>
+      </div>
+
+      <div class="composer">
+        <div class="composer-bar">
+          <button class="tool-btn" id="btnAt" title="点名角色">@</button>
+          <span class="composer-hint">Enter 发送 · Shift+Enter 换行</span>
+          <span class="composer-status" id="composerStatus"></span>
+        </div>
+        <div class="composer-row">
+          <textarea id="input" rows="1" placeholder="输入消息，@ 可点名角色…"></textarea>
+          <button id="btnStop" class="ctl-btn stop hidden">■ 停止</button>
+          <button id="btnResume" class="ctl-btn resume hidden">▶ 继续</button>
+          <button id="btnSend" class="send-btn">发送</button>
+        </div>
+        <div class="at-popup hidden" id="atPopup"></div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<!-- 用量与余额弹窗 -->
+<div class="mask hidden" id="usageMask">
+  <div class="dialog" role="dialog" aria-modal="true">
+    <div class="dialog-head">
+      <div>
+        <div class="dialog-title">用量与余额</div>
+        <div class="dialog-sub">token 用量来自接口返回（接口不返回时按字数估算，会标「估算」）；费用按角色设置里的单价换算；余额取决于服务商是否开放查询接口。</div>
+      </div>
+      <button class="dialog-close" id="btnCloseUsage">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div class="usage-cards">
+        <div class="usage-card">
+          <div class="uc-label">本场消耗</div>
+          <div class="uc-value" id="uSessTokens">0 tokens</div>
+          <div class="uc-sub" id="uSessCost">—</div>
+        </div>
+        <div class="usage-card">
+          <div class="uc-label">累计消耗</div>
+          <div class="uc-value" id="uTotalTokens">0 tokens</div>
+          <div class="uc-sub" id="uTotalCost">—</div>
+        </div>
+        <div class="usage-card">
+          <div class="uc-label">今日消耗</div>
+          <div class="uc-value" id="uTodayTokens">0 tokens</div>
+          <div class="uc-sub" id="uTodayCost">—</div>
+        </div>
+      </div>
+      <div class="usage-unit-row">
+        <span class="unit-label">计价单位</span>
+        <input id="unitInput" maxlength="8" placeholder="元 / 积分">
+        <button class="btn small" id="btnSaveUnit">保存单位</button>
+        <span class="unit-hint" id="unitHint">角色设置里的「输入/输出单价」按此单位计价（每百万 tokens）</span>
+      </div>
+      <div class="usage-list" id="usageRoles"></div>
+    </div>
+    <div class="dialog-foot">
+      <span class="save-hint" id="usageHint"></span>
+      <div class="foot-right">
+        <button class="btn ghost" id="btnRefreshBal">查询全部余额</button>
+        <button class="btn primary" id="btnCloseUsage2">关闭</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 会话菜单 -->
+<div class="ctx-menu hidden" id="sessMenu">
+  <div class="ctx-item" data-act="rename">重命名</div>
+  <div class="ctx-item" data-act="export">导出 Markdown</div>
+  <div class="ctx-item danger" data-act="delete">删除会话</div>
+</div>
+
+<!-- 角色设置弹窗 -->
+<div class="mask hidden" id="configMask">
+  <div class="dialog" role="dialog" aria-modal="true">
+    <div class="dialog-head">
+      <div>
+        <div class="dialog-title">角色设置</div>
+        <div class="dialog-sub">支持任意 OpenAI 兼容接口；填 base_url 即可换平台。密钥只保存在本机，界面只显示掩码。不想填 Key 也可以选「在线接入（粘贴）」，用网页版 AI 发言。</div>
+      </div>
+      <div class="head-btns">
+        <button class="btn small" id="btnJoinRole">＋ 接入新角色</button>
+        <button class="dialog-close" id="btnCloseConfig">✕</button>
+      </div>
+    </div>
+    <div class="dialog-body" id="configList"></div>
+    <div class="dialog-foot">
+      <button class="btn ghost" id="btnAddRole">＋ 添加角色</button>
+      <div class="foot-right">
+        <span class="save-hint" id="saveHint"></span>
+        <button class="btn ghost" id="btnCheckAll">重新检测全部</button>
+        <button class="btn primary" id="btnSaveRoles">保存并检测</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 外观设置弹窗 -->
+<div class="mask hidden" id="aboutMask">
+  <div class="dialog small" role="dialog" aria-modal="true">
+    <div class="dialog-head">
+      <div>
+        <div class="dialog-title">关于与更新</div>
+        <div class="dialog-sub">版本检测与升级包来自 GitHub Releases：<span id="aboutRepo">—</span></div>
+      </div>
+      <button class="dialog-close" id="btnCloseAbout">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div class="about-top">
+        <div class="about-logo">辩</div>
+        <div class="about-meta">
+          <div class="about-name">多AI辩论</div>
+          <div class="about-ver">当前版本 <b id="aboutVersion">—</b><span class="about-mode" id="aboutMode"></span></div>
+        </div>
+        <button class="btn" id="btnCheckUpdate">检查更新</button>
+      </div>
+      <div class="about-source">
+        <span class="about-source-label">更新源</span>
+        <input id="repoInput" maxlength="100" placeholder="owner/repo，例如 someone/multi-ai-debate">
+        <button class="btn small" id="btnSaveRepo">保存</button>
+      </div>
+      <div class="update-result" id="updateResult">
+        <div class="update-line" id="updateLine">点右上角「检查更新」查看有没有新版本。</div>
+        <div class="update-notes hidden" id="updateNotes"></div>
+        <div class="update-progress hidden" id="updateProgressWrap">
+          <div class="up-bar"><i id="updateBar"></i></div>
+          <div class="up-text" id="updateProgressText"></div>
+        </div>
+        <div class="update-actions hidden" id="updateActions">
+          <button class="btn primary" id="btnDownloadUpdate">下载并升级</button>
+          <button class="btn small" id="btnOpenRelease">打开发布页面</button>
+        </div>
+      </div>
+      <div class="about-foot">
+        <div><b>卸载</b>：在「设置 → 应用」「控制面板 → 程序和功能」或 360 软件管家里卸载「多AI辩论」；也可以直接运行 <code>MultiAIDebate.exe --uninstall</code>。</div>
+        <div><b>数据</b>：角色配置、历史会话与用量记录在本机 <code>%APPDATA%\MultiAIDebate</code>，升级或卸载（默认）都会保留。</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="mask hidden" id="appearMask">
+  <div class="dialog" role="dialog" aria-modal="true">
+    <div class="dialog-head">
+      <div>
+        <div class="dialog-title">外观设置</div>
+        <div class="dialog-sub">只保存在本机（config.json），网页版与 Windows 程序版通用。</div>
+      </div>
+      <button class="dialog-close" id="btnCloseAppear">✕</button>
+    </div>
+    <div class="dialog-body appear-body">
+      <div class="ap-row">
+        <div class="ap-label">主题</div>
+        <div class="ap-ctrl seg" id="themeSeg">
+          <button type="button" data-theme="light">白天</button>
+          <button type="button" data-theme="dark">黑夜</button>
+          <button type="button" data-theme="auto">跟随系统</button>
+        </div>
+      </div>
+      <div class="ap-row">
+        <div class="ap-label">字号 <b id="fsValue">14</b> px</div>
+        <div class="ap-ctrl"><input type="range" id="fsRange" min="12" max="20" step="1" value="14"></div>
+      </div>
+      <div class="ap-row">
+        <div class="ap-label">字体</div>
+        <div class="ap-ctrl">
+          <select id="fontFamily">
+            <option value="system">默认（系统无衬线）</option>
+            <option value="yahei">微软雅黑</option>
+            <option value="songti">宋体 / 衬线</option>
+            <option value="kaiti">楷体</option>
+            <option value="mono">等宽</option>
+          </select>
+        </div>
+      </div>
+      <div class="ap-row">
+        <div class="ap-label">文字颜色</div>
+        <div class="ap-ctrl color-row">
+          <input type="color" id="textColor" value="#1f2329">
+          <button class="btn small" id="btnClearTextColor" type="button">恢复默认</button>
+          <span class="ap-hint">只影响正文与气泡文字</span>
+        </div>
+      </div>
+      <div class="ap-row">
+        <div class="ap-label">壁纸</div>
+        <div class="ap-ctrl">
+          <div class="wp-list" id="wpList">
+            <button type="button" class="wp-item" data-wp="none"><span class="wp-thumb wp-none"></span>无</button>
+            <button type="button" class="wp-item" data-wp="aurora"><span class="wp-thumb wp-aurora"></span>极光</button>
+            <button type="button" class="wp-item" data-wp="sunset"><span class="wp-thumb wp-sunset"></span>落日</button>
+            <button type="button" class="wp-item" data-wp="mint"><span class="wp-thumb wp-mint"></span>薄荷</button>
+            <button type="button" class="wp-item" data-wp="paper"><span class="wp-thumb wp-paper"></span>纸纹</button>
+            <button type="button" class="wp-item" data-wp="custom"><span class="wp-thumb wp-custom">＋</span>自定义</button>
+          </div>
+          <input type="file" id="wpFile" accept="image/*" class="hidden">
+        </div>
+      </div>
+      <div class="ap-row">
+        <div class="ap-label">壁纸淡化</div>
+        <div class="ap-ctrl"><input type="range" id="wpDim" min="0" max="85" step="5" value="55"><span class="ap-hint">数值越大壁纸越淡、文字越清楚</span></div>
+      </div>
+      <div class="ap-preview">
+        <div class="ap-pv-title">预览</div>
+        <div class="ap-pv-bubble">这是一条示例消息，用来查看字号、字体、颜色与壁纸的实际效果。</div>
+      </div>
+    </div>
+    <div class="dialog-foot">
+      <button class="btn ghost" id="btnResetAppear">恢复默认外观</button>
+      <div class="foot-right">
+        <span class="save-hint" id="appearHint"></span>
+        <button class="btn primary" id="btnCloseAppear2">完成</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 接入新角色（两种通道）弹窗 -->
+<div class="mask hidden" id="promptMask">
+  <div class="dialog" role="dialog" aria-modal="true">
+    <div class="dialog-head">
+      <div>
+        <div class="dialog-title">接入新角色</div>
+        <div class="dialog-sub">两种通道任选：① 让 AI 帮你把 Key 配好写入本机配置；② 在线接入，不填 Key，用网页版 AI 手动粘贴发言。</div>
+      </div>
+      <button class="dialog-close" id="btnClosePrompt">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div class="tabs" id="promptTabs">
+        <button type="button" class="tab active" data-tab="auto">通道一 · 让 AI 帮我配好 Key</button>
+        <button type="button" class="tab" data-tab="online">通道二 · 在线接入（无需 Key）</button>
+      </div>
+      <div class="tab-pane" id="paneAuto">
+        <div class="pane-tip">复制下面这段话，发给能操作文件或能写代码的 AI（如 Claude Code、Codex、WorkBuddy 等），它会按本机配置格式帮你加好角色；或者让它只回一段 JSON，你粘回下面自动填入。</div>
+        <textarea id="joinPrompt" rows="12" readonly></textarea>
+        <div class="pane-actions">
+          <button class="btn small" id="btnCopyJoinPrompt">复制提示词</button>
+        </div>
+        <div class="pane-sub">把 AI 返回的 JSON 粘到这里（支持单个角色、角色数组或 {"roles": [...]}）：</div>
+        <textarea id="joinJson" rows="4" placeholder='{"name": "新角色", "base_url": "https://.../v1", "model": "...", "api_key": "sk-..."}'></textarea>
+        <div class="pane-actions">
+          <button class="btn small" id="btnParseJoinJson">解析并填入角色设置</button>
+          <span class="save-hint" id="joinJsonHint"></span>
+        </div>
+      </div>
+      <div class="tab-pane hidden" id="paneOnline">
+        <div class="pane-tip">不填 Key：角色在辩论里轮到发言时，界面会生成一段提示词，你复制到任意网页版 AI（ChatGPT / DeepSeek / Kimi / 豆包…），再把它的回答粘回应用即可继续。适合白嫖网页额度或接入没有 API 的模型。</div>
+        <ol class="pane-steps">
+          <li>点下面按钮新建一个「在线接入」角色（接入方式选「在线接入（粘贴）」）；</li>
+          <li>新建辩论开始后，轮到它时会弹出等待条，点「复制提示词」；</li>
+          <li>把提示词粘到网页版 AI，等它回答完，整段复制粘回等待条，点「提交回答」。</li>
+        </ol>
+        <div class="pane-actions">
+          <button class="btn primary small" id="btnAddOnlineRole">＋ 新建在线接入角色</button>
+        </div>
+      </div>
+    </div>
+    <div class="dialog-foot">
+      <span class="save-hint" id="promptHint"></span>
+      <div class="foot-right">
+        <button class="btn primary" id="btnClosePrompt2">关闭</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 新建辩论弹窗 -->
+<div class="mask hidden" id="newMask">
+  <div class="dialog small" role="dialog" aria-modal="true">
+    <div class="dialog-head">
+      <div>
+        <div class="dialog-title">新建辩论</div>
+        <div class="dialog-sub">填好辩题，点「开始辩论」后各角色才会依次发言。</div>
+      </div>
+      <button class="dialog-close" id="btnCloseNew">✕</button>
+    </div>
+    <div class="dialog-body">
+      <div class="field">
+        <label>辩题</label>
+        <textarea id="newTopic" rows="3" placeholder="例如：远程办公是否应该成为默认工作方式？"></textarea>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label>轮数（最多 2 轮）</label>
+          <select id="newRounds">
+            <option value="2" selected>2 轮：立论 + 交叉质询/回应</option>
+            <option value="1">1 轮：只立论</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>单条字数上限</label>
+          <input id="newChars" type="number" value="150" min="40" max="400">
+        </div>
+      </div>
+      <label class="check-row"><input type="checkbox" id="newAiHost"> AI 主持：用「主持人」定位的角色生成结论（不勾选则由程序按规则生成收敛卡片）</label>
+    </div>
+    <div class="dialog-foot">
+      <span></span>
+      <div class="foot-right">
+        <button class="btn ghost" id="btnCancelNew">取消</button>
+        <button class="btn primary" id="btnStartDebate">开始辩论</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 重命名弹窗 -->
+<div class="mask hidden" id="renameMask">
+  <div class="dialog tiny" role="dialog" aria-modal="true">
+    <div class="dialog-head"><div class="dialog-title">重命名会话</div>
+      <button class="dialog-close" id="btnCloseRename">✕</button></div>
+    <div class="dialog-body"><div class="field"><input id="renameInput" maxlength="60" placeholder="输入新标题"></div></div>
+    <div class="dialog-foot"><span></span><div class="foot-right">
+      <button class="btn ghost" id="btnCancelRename">取消</button>
+      <button class="btn primary" id="btnConfirmRename">保存</button></div></div>
+  </div>
+</div>
+
+<!-- 上次未完成提示 -->
+<div class="mask hidden" id="unfinishedMask">
+  <div class="dialog tiny" role="dialog" aria-modal="true">
+    <div class="dialog-head"><div class="dialog-title">上次有一场未完成的辩论</div></div>
+    <div class="dialog-body"><div class="unfinished-text" id="unfinishedText">是否继续？</div></div>
+    <div class="dialog-foot"><span></span><div class="foot-right">
+      <button class="btn ghost" id="btnDiscardUnfinished">暂不继续</button>
+      <button class="btn primary" id="btnResumeUnfinished">继续辩论</button></div></div>
+  </div>
+</div>
+
+<!-- 访问口令 -->
+<div class="mask hidden" id="tokenMask">
+  <div class="dialog tiny" role="dialog" aria-modal="true">
+    <div class="dialog-head"><div class="dialog-title">需要访问口令</div></div>
+    <div class="dialog-body">
+      <div class="field"><label>请输入访问口令</label><input id="tokenInput" type="password" placeholder="访问口令"></div>
+    </div>
+    <div class="dialog-foot"><span></span><div class="foot-right">
+      <button class="btn primary" id="btnTokenOk">进入</button></div></div>
+  </div>
+</div>
+
+<input type="file" id="avatarFile" accept="image/*" class="hidden">
+<div class="toast hidden" id="toast"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

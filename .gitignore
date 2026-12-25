@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+Thumbs.db
+dist/
+build/*
+!build/windows/
+build/windows/build_log.txt
+build/windows/install_log.txt
+*.tmp

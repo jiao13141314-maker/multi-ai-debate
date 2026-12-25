@@ -1,0 +1,63 @@
+name: build-windows
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check version matches tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          VER=$(python -c "import sys; sys.path.insert(0,'.'); from app.version import VERSION; print(VERSION)")
+          TAG="${GITHUB_REF_NAME#v}"
+          echo "app/version.py=$VER tag=$TAG"
+          test "$VER" = "$TAG"
+
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-win.txt
+
+      - name: Self-test backend
+        run: python desktop.py --selftest
+        env:
+          DEBATE_DATA_DIR: ${{ runner.temp }}\selftest
+
+      - name: Build exe
+        run: python -m PyInstaller build\windows\app.spec --noconfirm --clean
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MultiAIDebate-windows
+          path: dist/MultiAIDebate.exe
+
+      - name: Publish GitHub Release with exe
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/MultiAIDebate.exe
+          fail_on_unmatched_files: true
+          body: |
+            ## 多AI辩论 ${{ github.ref_name }}
+
+            Windows 单文件程序版（`MultiAIDebate.exe`），双击即可运行。
+
+            - 程序内置的「检查更新」会读取本 Release 的 `MultiAIDebate.exe` 附件，安装版可一键下载并替换升级
+            - 安装器会把卸载信息登记到控制面板「程序和功能」/ 360 软件管家（`MultiAIDebate.exe --uninstall`）
+            - 构建产物由 GitHub Actions 在 Windows runner 上生成
